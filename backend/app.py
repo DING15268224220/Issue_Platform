@@ -1,0 +1,379 @@
+import json
+import os
+import re
+import secrets
+import sqlite3
+from pathlib import Path
+
+import requests
+from flask import Flask, g, request, session, abort, jsonify
+from werkzeug.security import check_password_hash
+from werkzeug.exceptions import HTTPException
+
+from .storage import connect, initialize, insert, event, now, DEMO
+from .engine import TYPES, BOOK, STATES, PRIORITIES, analyse, guide, suggest, similar
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def string(key, limit, required=True):
+    v = g.data.get(key, "")
+    if not isinstance(v, str) or len(v.strip()) > limit or (required and not v.strip()):
+        abort(400, f"{key} 字段格式不符，请检查是否填写且不超过 {limit} 字。")
+    return v.strip()
+
+
+def choice(key, values):
+    v = string(key, 50)
+    if v not in values:
+        abort(400, "无效选项")
+    return v
+
+
+def lead():
+    if g.user["role"] != "负责人":
+        abort(403, "仅负责人可操作")
+
+
+def users():
+    return [dict(r) for r in g.db.execute("SELECT id,name,role FROM users ORDER BY id")]
+
+
+def history(p, exclude=0):
+    return g.db.execute(
+        "SELECT * FROM issues WHERE project=? AND id!=? ORDER BY id DESC", (p, exclude)
+    ).fetchall()
+
+
+def issue(i):
+    row = g.db.execute("SELECT * FROM issues WHERE id=?", (i,)).fetchone()
+    if row is None:
+        abort(404, "工单不存在")
+    return dict(row)
+
+
+def load_github(repo):
+    try:
+        r = requests.get(
+            f"https://api.github.com/repos/{repo}/issues",
+            params={
+                "state": "open",
+                "per_page": 30,
+                "sort": "created",
+                "direction": "desc",
+            },
+            timeout=(4, 12),
+            allow_redirects=False,
+        )
+        if r.status_code != 200:
+            abort(
+                502,
+                f"GitHub 返回 {r.status_code}，请检查公开仓库名称或 API 限额，也可选择离线 JSON 文件。",
+            )
+        rows = r.json()
+        if not isinstance(rows, list):
+            raise ValueError()
+        return [
+            (str(x["number"]), x["title"].strip()[:160], (x.get("body") or "")[:10000])
+            for x in rows
+            if "pull_request" not in x
+            and type(x["number"]) is int
+            and x["title"].strip()
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError, requests.RequestException):
+        abort(502, "无法获取 GitHub 数据，请检查网络或稍后重试。")
+
+
+def transition(row):
+    uid = g.user["id"]
+    role = g.user["role"]
+    state = row["state"]
+    act = string("action", 20)
+    note = string("note", 2000, False)
+    updates = {}
+    if act == "评论":
+        if not note:
+            abort(400, "请填写评论")
+    elif act == "分诊":
+        lead()
+        if state not in STATES[:2]:
+            abort(409, "当前状态不可分诊")
+        owner = g.data.get("owner")
+        if type(owner) != int or owner not in [
+            u["id"] for u in users() if u["role"] == "开发"
+        ]:
+            abort(400, "请选择开发人员")
+        updates = dict(
+            kind=choice("kind", TYPES[:-1]),
+            module=choice("module", BOOK),
+            priority=choice("priority", PRIORITIES),
+            owner=owner,
+            state="待处理",
+        )
+        note = " · ".join(
+            [
+                updates["kind"],
+                updates["module"],
+                updates["priority"],
+                next(u["name"] for u in users() if u["id"] == owner),
+                note,
+            ]
+        ).rstrip(" ·")
+    elif act in ("开始处理", "更新清单", "提交验证"):
+        if uid != row["owner"]:
+            abort(403, "请由被分派的开发人员操作")
+        if state != ("待处理" if act == "开始处理" else "处理中"):
+            abort(409, "状态不匹配")
+        if act == "开始处理":
+            updates["state"] = "处理中"
+        else:
+            count = len(guide(row["kind"], row["module"]))
+            if act == "更新清单":
+                checked = g.data.get("checked")
+                if not isinstance(checked, list) or any(
+                    type(x) != int or not 0 <= x < count for x in checked
+                ):
+                    abort(400, "清单格式有误")
+                updates["checked"] = json.dumps(sorted(set(checked)))
+                note = f"已完成 {len(set(checked))}/{count}"
+            else:
+                if len(json.loads(row["checked"])) != count or not note:
+                    abort(400, "请完成全部清单并填写解决方案")
+                updates.update(state="待验证", solution=note)
+    elif act in ("验证通过", "退回", "重新打开"):
+        if role not in ("测试", "负责人"):
+            abort(403, "需要验证权限")
+        if state != ("已关闭" if act == "重新打开" else "待验证"):
+            abort(409, "当前状态无法执行此操作")
+        if not note:
+            abort(400, "请填写验证结果或原因")
+        if act == "验证通过":
+            updates.update(state="已关闭", closed=now())
+        else:
+            updates.update(state="处理中", closed=None, checked="[]", solution="")
+    else:
+        abort(400, "未知操作")
+    updates["updated"] = now()
+    sql = ",".join(k + "=?" for k in updates)
+    cur = g.db.execute(
+        f"UPDATE issues SET {sql},version=version+1 WHERE id=? AND version=?",
+        (*updates.values(), row["id"], g.data.get("version")),
+    )
+    if cur.rowcount != 1:
+        abort(409, "已有新的操作，请刷新工单后重试")
+    event(g.db, row["id"], uid, act, note)
+
+
+def create_app(path=None, demo=True):
+    if path is None:
+        (ROOT / "data").mkdir(exist_ok=True)
+        path = ROOT / "data" / ("demo.db" if demo else "team.db")
+    initialize(path, demo)
+    app = Flask(
+        __name__, static_folder=str(ROOT / "frontend"), static_url_path="/assets"
+    )
+    app.config.update(
+        SECRET_KEY=secrets.token_bytes(32),
+        SESSION_COOKIE_SAMESITE="Strict",
+        MAX_CONTENT_LENGTH=150000,
+        DATABASE=path,
+    )
+
+    @app.errorhandler(HTTPException)
+    def error(e):
+        return jsonify(error=e.description), e.code
+
+    @app.errorhandler(sqlite3.OperationalError)
+    def busy(e):
+        app.logger.exception("database error")
+        return jsonify(error="存储暂不可用，请稍后重试"), 503
+
+    @app.before_request
+    def before():
+        if not request.path.startswith("/api/"):
+            return
+        g.db = connect(path)
+        if request.method == "POST":
+            if request.headers.get("X-TraceKit") != "1" or not request.is_json:
+                abort(400, "请求格式有误")
+            g.data = request.get_json()
+            if not isinstance(g.data, dict):
+                abort(400, "需要 JSON 对象")
+        g.user = g.db.execute(
+            "SELECT id,name,role FROM users WHERE id=?", (session.get("id"),)
+        ).fetchone()
+        if not g.user and request.path not in ("/api/login", "/api/session"):
+            abort(401, "请先登录")
+
+    @app.after_request
+    def secure(res):
+        res.headers["Content-Security-Policy"] = (
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        )
+        res.headers["X-Content-Type-Options"] = "nosniff"
+        if request.path.startswith("/api/"):
+            res.headers["Cache-Control"] = "no-store"
+        return res
+
+    @app.teardown_request
+    def cleanup(exc):
+        if "db" in g:
+            g.db.close()
+
+    @app.get("/")
+    def index():
+        return app.send_static_file("index.html")
+
+    @app.get("/api/session")
+    def info():
+        if not g.user:
+            return jsonify(user=None, demo=DEMO if demo else [])
+        return jsonify(
+            user=dict(g.user),
+            demo=demo,
+            projects=[dict(r) for r in g.db.execute("SELECT * FROM projects")],
+            users=users(),
+            types=TYPES,
+            modules=list(BOOK),
+            states=STATES,
+            priorities=PRIORITIES,
+        )
+
+    @app.post("/api/login")
+    def login():
+        u = g.db.execute(
+            "SELECT * FROM users WHERE login=?", (string("login", 40),)
+        ).fetchone()
+        if not u or not check_password_hash(u["password"], string("password", 128)):
+            abort(401, "账号或密码错误")
+        session.clear()
+        session["id"] = u["id"]
+        return jsonify(ok=True)
+
+    @app.post("/api/logout")
+    def logout():
+        session.clear()
+        return jsonify(ok=True)
+
+    @app.post("/api/projects")
+    def project():
+        lead()
+        try:
+            with g.db:
+                i = g.db.execute(
+                    "INSERT INTO projects(name) VALUES(?)", (string("name", 48),)
+                ).lastrowid
+        except sqlite3.IntegrityError:
+            abort(409, "项目名已存在")
+        return jsonify(id=i), 201
+
+    @app.route("/api/projects/<int:p>/<op>", methods=["GET", "POST"])
+    def collection(p, op):
+        if not g.db.execute("SELECT 1 FROM projects WHERE id=?", (p,)).fetchone():
+            abort(404, "项目不存在")
+        if request.method == "GET":
+            if op == "issues":
+                return jsonify(
+                    [
+                        dict(r)
+                        for r in g.db.execute(
+                            'SELECT id,title,kind,module,priority,state,owner,author,created,updated,closed,json_extract(prediction,"$.kind") AS initial FROM issues WHERE project=? ORDER BY id DESC',
+                            (p,),
+                        )
+                    ]
+                )
+            if op == "events":
+                lead()
+                return jsonify(
+                    [
+                        dict(r)
+                        for r in g.db.execute(
+                            "SELECT e.*,i.title FROM events e JOIN issues i ON i.id=e.issue WHERE project=? ORDER BY e.created DESC,e.id DESC LIMIT 200",
+                            (p,),
+                        )
+                    ]
+                )
+        elif op == "import":
+            lead()
+            repo = string("repo", 160).lower()
+            if not re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", repo) or repo.split("/")[
+                1
+            ] in (".", ".."):
+                abort(400, "请使用 owner/repo 格式")
+            if "items" in g.data:
+                items = g.data["items"]
+                if not isinstance(items, list) or len(items) > 30:
+                    abort(400, "请上传最多 30 条的 JSON 数组")
+                rows = []
+                for item in items:
+                    if not isinstance(item, dict):
+                        abort(400, "每条记录必须是对象")
+                    if "pull_request" in item or item.get("state", "open") != "open":
+                        continue
+                    num = item.get("number")
+                    title = item.get("title")
+                    body = item.get("body")
+                    if (
+                        type(num) != int
+                        or num <= 0
+                        or not isinstance(title, str)
+                        or not title.strip()
+                        or (body is not None and not isinstance(body, str))
+                    ):
+                        abort(
+                            400,
+                            "每条记录须含正整数 number、非空 title，可选字符串 body",
+                        )
+                    rows.append((str(num), title.strip()[:160], (body or "")[:10000]))
+            else:
+                rows = load_github(repo)
+            with g.db:
+                g.db.execute("BEGIN IMMEDIATE")
+                prior = history(p)
+                existing = {r["source"] for r in prior}
+                count = 0
+                for num, title, body in rows:
+                    src = f"https://github.com/{repo}/issues/{num}"
+                    if src in existing:
+                        continue
+                    insert(g.db, p, g.user["id"], title, body, prior, src)
+                    existing.add(src)
+                    count += 1
+            return jsonify(count=count, skipped=len(rows) - count)
+        elif op in ("issues", "preview"):
+            title = string("title", 160)
+            body = string("body", 10000, False)
+            prior = history(p)
+            if op == "preview":
+                return jsonify(analyse(title, body, prior))
+            with g.db:
+                i = insert(g.db, p, g.user["id"], title, body, prior)
+            return jsonify(id=i), 201
+        abort(404)
+
+    @app.route("/api/issues/<int:i>", methods=["GET", "POST"])
+    def item(i):
+        row = issue(i)
+        if request.method == "POST":
+            if type(g.data.get("version")) != int:
+                abort(400, "缺少工单版本")
+            with g.db:
+                transition(row)
+            row = issue(i)
+        prior = history(row["project"], i)
+        row.update(
+            prediction=json.loads(row["prediction"]),
+            checked=json.loads(row["checked"]),
+            tasks=guide(row["kind"], row["module"]),
+            recommend=suggest(users(), prior, row["module"]),
+            related=similar(row["title"], row["body"], prior),
+            events=[
+                dict(r)
+                for r in g.db.execute(
+                    "SELECT * FROM events WHERE issue=? ORDER BY id DESC", (i,)
+                )
+            ],
+        )
+        return jsonify(row)
+
+    return app

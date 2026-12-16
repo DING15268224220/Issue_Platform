@@ -1,0 +1,6 @@
+{
+  "name": "tracekit-browser-tests",
+  "private": true,
+  "scripts": {"test": "node tests/browser.cjs"},
+  "devDependencies": {"playwright": "1.66.0"}
+}

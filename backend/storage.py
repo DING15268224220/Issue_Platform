@@ -1,0 +1,218 @@
+import sqlite3
+import json
+import time
+from werkzeug.security import generate_password_hash
+from .engine import analyse, STATES
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+ id INTEGER PRIMARY KEY, login TEXT UNIQUE NOT NULL, password TEXT NOT NULL,
+ name TEXT NOT NULL, role TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS projects(
+ id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS issues(
+ id INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(id),
+ author INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL,body TEXT NOT NULL,
+ kind TEXT NOT NULL,module TEXT NOT NULL,priority TEXT NOT NULL,
+ state TEXT NOT NULL,owner INTEGER REFERENCES users(id), prediction TEXT NOT NULL,
+ checked TEXT DEFAULT '[]', solution TEXT DEFAULT '', source TEXT,
+ created INTEGER NOT NULL,updated INTEGER NOT NULL, closed INTEGER,
+ version INTEGER DEFAULT 1, UNIQUE(project,source));
+CREATE INDEX IF NOT EXISTS by_project ON issues(project,id);
+CREATE TABLE IF NOT EXISTS events(
+ id INTEGER PRIMARY KEY, issue INTEGER NOT NULL REFERENCES issues(id),
+ actor INTEGER NOT NULL REFERENCES users(id),action TEXT NOT NULL,
+ note TEXT NOT NULL,created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS by_issue ON events(issue,id);
+"""
+DEMO = [
+    ("lead", "林知远", "负责人"),
+    ("dev", "陈默", "开发"),
+    ("dev2", "许言", "开发"),
+    ("qa", "沈晴", "测试"),
+    ("user", "周宁", "报告人"),
+]
+
+
+def connect(path):
+    db = sqlite3.connect(path, timeout=5)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def now():
+    return int(time.time())
+
+
+def event(db, i, actor, action, note="", stamp=None):
+    db.execute(
+        "INSERT INTO events(issue,actor,action,note,created) VALUES(?,?,?,?,?)",
+        (i, actor, action, note, stamp or now()),
+    )
+
+
+def insert(db, p, author, title, body, history=(), source=None, stamp=None):
+    rec = analyse(title, body, history)
+    rec.pop("related")
+    t = stamp or now()
+    i = db.execute(
+        """INSERT INTO issues(project,author,title,body,kind,module,priority,state,prediction,source,created,updated)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            p,
+            author,
+            title,
+            body,
+            rec["kind"],
+            rec["module"],
+            rec["priority"],
+            STATES[0],
+            json.dumps(rec, ensure_ascii=False),
+            source,
+            t,
+            t,
+        ),
+    ).lastrowid
+    event(db, i, author, "导入 Issue" if source else "创建 Issue", source or "", t)
+    return i
+
+
+# Scenario, reproduction context, outcome (only exposed for completed cases).
+EXAMPLES = [
+    (
+        "登录后刷新页面，Token 失效导致 401 错误",
+        "刷新后请求返回 401",
+        "将刷新请求串行处理，待新令牌写入后重试。",
+    ),
+    ("文件上传失败时重试按钮无响应", "断开网络后点击重试", "清除旧上传任务后再入队。"),
+    ("新增项目成员批量邀请功能", "需要一次邀请多名成员", "增加收件人预览和去重。"),
+    (
+        "仪表盘首次加载耗时超过 3 秒",
+        "冷启动时耗时约 3.4 秒",
+        "合并首屏查询并按需加载统计。",
+    ),
+    ("API 文档中缺少分页参数示例", "找不到分页字段解释", "补充页码和边界示例。"),
+    ("如何配置邮件通知频率？", "希望关闭每日摘要", "在个人设置中按事件订阅。"),
+    ("导出 CSV 文件时中文乱码", "用 Excel 打开中文字段", "导出时写入 UTF-8 BOM。"),
+    (
+        "消息通知重复发送，刷新后仍有异常",
+        "同一事件产生两条消息",
+        "按事件和接收人去重。",
+    ),
+    ("希望支持深色主题切换", "夜间需要低亮度界面", "增加主题变量并记住偏好。"),
+    (
+        "列表翻页后筛选条件丢失",
+        "选中状态并切换到第二页",
+        "将筛选条件保存到查询参数中。",
+    ),
+    ("数据库慢查询导致接口超时", "连续查询三个月的记录", "按项目和时间建立复合索引。"),
+    (
+        "登录状态下切换账号后权限异常",
+        "切换到访客后仍能看到管理入口",
+        "按用户隔离路由缓存。",
+    ),
+    ("README 安装指南的命令有误", "新环境照步骤执行无法启动", "更新工作目录说明。"),
+    ("移动端表单校验提示布局错误", "窄屏下提示文字遮挡按钮", "改用自适应高度。"),
+    ("希望增加附件拖拽排序", "需要手动调整顺序", "增加键盘与拖拽两种方式。"),
+    ("文件下载中断后无法恢复", "断网后恢复连接", "记录断点并对比文件版本。"),
+    ("如何更改 OAuth 回调地址？", "迁移域名后需要修改配置", "提供配置示例并验证跳转。"),
+    (
+        "图片列表滚动卡顿，内存占用过高",
+        "快速滚动两百张缩略图",
+        "限制并行解码并释放不可见图片。",
+    ),
+    ("接口返回 500，订单保存失败", "提交含空备注的订单", "补齐可选字段默认值。"),
+    ("新增自定义报表导出模板", "希望保存常用列组合", "保存列配置和排序。"),
+    ("通知设置页面空白", "首次打开设置页", "为空配置设置默认值。"),
+    ("文档补充文件上传大小说明", "未列出大小上限", "在上传章节加上限值。"),
+    ("登录后刷新页面偶发 401 错误", "刷新后请求返回 401", "串行刷新并验证并发请求。"),
+    (
+        "项目归档后恢复时出现数据丢失",
+        "恢复归档后，部分描述为空",
+        "恢复时保留历史描述字段。",
+    ),
+]
+
+
+def seed(db, p, count):
+    import random
+
+    rng = random.Random(37 + p)
+    base = now()
+    for j in reversed(range(count)):
+        title, detail, fix = EXAMPLES[(j + 23 if j < 1 else 23 - j) % 24]
+        if j >= 24:
+            title = ["", "旧版 · ", "预发布 · ", "测试环境 · "][j // 24] + title
+        t = base - int((j / count) ** 1.25 * 27 * 86400) - rng.randint(60, 3600)
+        body = "环境：Web 2.4 / Chrome\n实际结果：" + detail
+        if j % 3:
+            body += (
+                "\n复现步骤：进入项目后，"
+                + detail
+                + "。\n预期结果：操作成功且内容与配置一致。"
+            )
+        i = insert(db, p, 5, title, body, stamp=t)
+        n = (
+            [0, 0, 2, 1, 3, 0, 2, 1, 3, 2, 1, 0, 2, 1, 0, 2, 1, 3, 0, 1][j]
+            if j < 20
+            else 4
+        )
+        owner = 2 + j % 2
+        if not n:
+            continue
+        finish = min(base - 30, t + rng.randint(1200, 5 * 86400))
+        for k in range(1, n + 1):
+            event(
+                db,
+                i,
+                [1, 1, owner, owner, 4][k],
+                STATES[k],
+                ["", "已分派", "", fix, "回归通过"][k],
+                t + (finish - t) * k // n,
+            )
+        kind, module = db.execute(
+            "SELECT kind,module FROM issues WHERE id=?", (i,)
+        ).fetchone()
+        from .engine import guide
+
+        if kind == "待判断":
+            kind = "缺陷"
+        if "OAuth 回调" in title:
+            kind = "咨询"
+        if "安装指南" in title:
+            kind = "文档"
+        db.execute(
+            "UPDATE issues SET kind=?,owner=?,state=?,checked=?,solution=?,updated=?,closed=? WHERE id=?",
+            (
+                kind,
+                owner,
+                STATES[n],
+                json.dumps(list(range(len(guide(kind, module))))) if n >= 3 else "[]",
+                fix if n >= 3 else "",
+                finish,
+                finish if n == 4 else None,
+                i,
+            ),
+        )
+
+
+def initialize(path, demo):
+    db = connect(path)
+    db.executescript(SCHEMA)
+    with db:
+        if not db.execute("SELECT 1 FROM projects").fetchone():
+            if demo:
+                db.executemany(
+                    "INSERT INTO users(login,password,name,role) VALUES(?,?,?,?)",
+                    [(u, generate_password_hash("trace123"), n, r) for u, n, r in DEMO],
+                )
+                db.executemany(
+                    "INSERT INTO projects(name) VALUES(?)",
+                    [("Atlas Web",), ("Mobile App",)],
+                )
+                seed(db, 1, 82)
+                seed(db, 2, 12)
+            else:
+                db.execute("INSERT INTO projects(name) VALUES('我的项目')")
+    db.close()
