@@ -10,6 +10,7 @@ from flask import Flask, g, request, session, abort, jsonify
 from werkzeug.security import check_password_hash
 from werkzeug.exceptions import HTTPException
 
+from . import assistant
 from .storage import connect, initialize, insert, event, now, DEMO
 from .engine import TYPES, BOOK, STATES, PRIORITIES, analyse, guide, suggest, similar
 
@@ -233,6 +234,7 @@ def create_app(path=None, demo=True):
             demo=demo,
             projects=[dict(r) for r in g.db.execute("SELECT * FROM projects")],
             users=users(),
+            ai=assistant.available(),
             types=TYPES,
             modules=list(BOOK),
             states=STATES,
@@ -272,6 +274,8 @@ def create_app(path=None, demo=True):
         if not g.db.execute("SELECT 1 FROM projects WHERE id=?", (p,)).fetchone():
             abort(404, "项目不存在")
         if request.method == "GET":
+            if op == "release":
+                return jsonify(assistant.overview(history(p)))
             if op == "issues":
                 return jsonify(
                     [
@@ -293,6 +297,18 @@ def create_app(path=None, demo=True):
                         )
                     ]
                 )
+        elif op == "ask":
+            question = string("question", 500)
+            focus = g.data.get("focus")
+            if focus is not None and type(focus) != int:
+                abort(400, "编号格式有误")
+            previous = string("previous", 500, False)
+            result = assistant.lookup(question, history(p), g.user, users(), focus)
+            if g.data.get("deep") is True and result["source"] != "未找到":
+                result["suggestion"], result["warning"] = assistant.generate(
+                    question, result, previous
+                )
+            return jsonify(result)
         elif op == "import":
             lead()
             repo = string("repo", 160).lower()

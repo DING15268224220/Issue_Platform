@@ -117,6 +117,36 @@ with TemporaryDirectory() as d:
     await p.waitForSelector("tr .s4");
     await click("[data-page=stats]");
     await p.waitForSelector(".review");
+    await click("aside [data-page=ai]");
+    await p.waitForSelector("#ask");
+    if (await p.locator("#deep").count()) await p.uncheck("#deep");
+    await p.fill("#ask textarea", "#82 为什么是这个优先级？");
+    await p.press("#ask textarea", "Enter");
+    await p.waitForSelector('.ref[data-id="82"]');
+    assert.match(await p.innerText(".answer"), /数据丢失/);
+    await click('.ref[data-id="82"]');
+    await p.waitForSelector("dialog[open]");
+    await p.keyboard.press("Escape");
+    await click("aside [data-page=release]");
+    await p.waitForSelector(".checkgrid");
+    const [report] = await Promise.all([
+      p.waitForEvent("download"),
+      click("[data-action=weekly]"),
+    ]);
+    assert.match(
+      require("node:fs").readFileSync(await report.path(), "utf8"),
+      /发布检查/,
+    );
+    await click("aside [data-page=list]");
+    await click("[data-action=board]");
+    assert.equal(await p.locator(".lane").count(), 5);
+    await p.fill("#q", "测试数据丢失");
+    assert.equal(await p.locator(".lane button").count(), 1);
+    await p.selectOption("#project", "2");
+    await p.waitForSelector(".graph");
+    await click("aside [data-page=ai]");
+    await p.waitForSelector(".welcome");
+    assert.equal(await p.locator(".turn").count(), 0);
     await p.setViewportSize({ width: 390, height: 844 });
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= 390));
     assert.deepEqual(errors, []);

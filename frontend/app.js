@@ -13,6 +13,8 @@ const icon = (name, size = 18) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${icons[name] || icons.CircleDot}</svg>`;
 const brand = `<div class="brand"><img width="34" src="/assets/logo.svg" alt="">TraceKit</div>`;
 const pages = {
+  ai: ["AI 项目助手", "Sparkles"],
+  release: ["发布检查", "Radar"],
   home: ["项目概览", "LayoutDashboard"],
   list: ["Issue 列表", "CircleDot"],
   mine: ["我的任务", "ListChecks"],
@@ -143,6 +145,7 @@ function login() {
  </div></article></main>`;
 }
 async function boot(id) {
+  resetStudio();
   info = await api("/api/session");
   me = info.user;
   if (!me) return login();
@@ -157,7 +160,9 @@ async function load() {
   let rev = ++revision;
   const data = await api(url("issues"));
   const events = page == "events" ? await api(url("events")) : [];
+  const snapshot = page == "release" ? await api(url("release")) : null;
   if (rev != revision) return false;
+  release = snapshot;
   rows = data;
   logs = events;
   return true;
@@ -175,23 +180,24 @@ function render() {
   const title = pages[page][0];
   root.innerHTML = `<div id="mask" data-action="menu"></div><aside>${brand}
  <div class="project">${icon("Boxes", 20)}<select id="project" aria-label="切换项目">${opts(info.projects, project)}${lead() ? '<option value="new">＋ 新建项目</option>' : ""}</select>${icon("ChevronDown", 15)}</div>
- <small>工作空间</small>${nav("home")}${nav("list")}${nav("mine")}
- <small>分析与沉淀</small>${nav("stats")}${nav("cases")}${lead() ? nav("events") : ""}
+ <small>工作空间</small>${nav("home")}${nav("list")}${nav("mine")}${nav("ai")}
+ <small>分析与沉淀</small>${nav("stats")}${nav("release")}${nav("cases")}${lead() ? nav("events") : ""}
  <div class="spacer"></div>
  ${lead() ? `<button class="nav" data-action="import">${icon("Download")}导入 GitHub Issues</button>` : ""}
  <div class="account">${avatar(me.id)}<div>${esc(me.name)}<small>${me.role}${info.demo ? " · 演示" : ""}</small></div><button title="退出登录" data-action="logout">${icon("LogOut", 17)}</button></div>
  </aside><div class="main"><header><button data-action="menu" class="mobile" aria-label="菜单">${icon("Menu")}</button><span class="crumb">${esc(info.projects.find((p) => p.id == project).name)} ${icon("ChevronRight", 14)} <strong>${title}</strong></span><div class="spacer"></div>
  <button class="search" data-action="search">${icon("Search", 16)} 搜索 Issue <kbd>Ctrl K</kbd></button><button title="刷新" data-action="refresh">${icon("RefreshCw", 17)}</button>
  <button class="primary" data-action="new">${icon("Plus")}新建 Issue</button></header>
- <main class="content"><div class="heading"><h1>${title}</h1>${
+ <main class="content view-${page}"><div class="heading"><h1>${title}</h1>${
    page == "home" || page == "stats"
      ? `<div class="period">${icon("CalendarDays", 16)}<select id="period" aria-label="趋势周期">${opts(
          [7, 14, 30].map((id) => ({ id, name: "近 " + id + " 天" })),
          period,
        )}</select></div>`
-     : `<button class="outline" data-action="export">${icon("Download", 16)}导出 CSV</button>`
+     : studioAction()
  }</div>
- ${page == "home" ? home() : page == "stats" ? stats() : page == "events" ? events() : listing()}</main></div>`;
+ ${page == "ai" ? chatPanel() : page == "release" ? releaseView() : page == "home" ? home() : page == "stats" ? stats() : page == "events" ? events() : listing()}</main></div>`;
+  if (page == "ai") positionChat();
   if ($("#results")) results();
 }
 const empty = (msg) => `<div class="empty">${icon("Inbox", 30)}${msg}</div>`;
@@ -278,6 +284,7 @@ const riskSort = (a, b) => a.priority.localeCompare(b.priority) || b.id - a.id;
 function home() {
   const queue = rows.filter(pending).sort(riskSort);
   return (
+    pulse() +
     metrics() +
     `<div class="charts">${trend(rows)}${donut()}</div><section class="card"><div class="bar"><h2>待分诊队列 <small>${queue.length}</small></h2><button class="link" data-filter='{"state":"待分诊"}'>查看全部 ${icon("ArrowRight", 15)}</button></div>${table(queue.slice(0, 6), true)}</section>`
   );
@@ -375,6 +382,10 @@ function filtered() {
 function results() {
   const data = filtered(),
     limit = 12;
+  if (board && ["list", "mine"].includes(page)) {
+    $("#results").innerHTML = kanban(data);
+    return;
+  }
   index = Math.max(0, Math.min(index, Math.ceil(data.length / limit) - 1));
   $("#results").innerHTML =
     table(data.slice(index * limit, index * limit + limit)) +
@@ -477,7 +488,7 @@ function detail(r, keep = false) {
   current = r;
   show(
     `Issue #${r.id}　${statusTag(r.state)}`,
-    `<h1>${esc(r.title)}</h1><div class="flex meta">${person(r.author)} ${fmt(r.created, true)} ${r.source ? `<a href="${esc(r.source)}" target="_blank" rel="noreferrer">GitHub ↗</a>` : ""}<div class="spacer"></div><button class="outline" data-action="packet">${icon("Download", 15)}开发单 .md</button></div>
+    `<h1>${esc(r.title)}</h1><div class="flex meta">${person(r.author)} ${fmt(r.created, true)} ${r.source ? `<a href="${esc(r.source)}" target="_blank" rel="noreferrer">GitHub ↗</a>` : ""}<div class="spacer"></div><button class="link" data-ask="#${r.id} 请分析原因和排查建议">${icon("Sparkles", 15)}问 AI</button><button class="outline" data-action="packet">${icon("Download", 15)}开发单 .md</button></div>
  <div class="body">${esc(r.body) || "未填写描述"}</div>
  <div class="flex">${kind(r.kind)}${pri(r.priority)} ${r.module}<div class="spacer"></div>${person(r.owner)}</div>
  ${r.solution ? `<div class="solution"><b>解决方案</b><div>${esc(r.solution)}</div></div>` : ""}
@@ -613,6 +624,16 @@ function csv() {
   );
 }
 const actions = {
+  weekly,
+  board: () => {
+    board = !board;
+    render();
+  },
+  clearChat: () => {
+    thread = [];
+    assistantEpoch++;
+    render();
+  },
   menu: () => document.body.classList.toggle("menu"),
   close: () => modal.close(),
   logout: async () => {
@@ -655,6 +676,15 @@ document.addEventListener("click", async (e) => {
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (d.action != "menu") document.body.classList.remove("menu");
+  if (d.ask) return ask(d.ask);
+  if (d.copy) {
+    const r = thread[+d.copy].res;
+    await navigator.clipboard.writeText(
+      [r.answer, r.suggestion].filter(Boolean).join("\n\n"),
+    );
+    toast("已复制");
+    return;
+  }
   if (d.page) return go(d.page);
   if (d.step) {
     index += Number(d.step);
@@ -675,6 +705,8 @@ document.addEventListener("submit", async (e) => {
   if (btn) btn.disabled = true;
   try {
     switch (f.id) {
+      case "ask":
+        return await ask(d.question);
       case "login":
         return await sign(d);
       case "projectForm":
