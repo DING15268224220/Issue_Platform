@@ -11,6 +11,7 @@ from werkzeug.security import check_password_hash
 from werkzeug.exceptions import HTTPException
 
 from . import assistant
+from .roles import ADMIN, MEMBER, ROLES, issue_scope
 from .storage import connect, initialize, insert, event, now, DEMO
 from .engine import TYPES, BOOK, STATES, PRIORITIES, analyse, guide, suggest, similar
 
@@ -31,25 +32,39 @@ def choice(key, values):
     return v
 
 
-def lead():
-    if g.user["role"] != "负责人":
-        abort(403, "仅负责人可操作")
+def require_admin():
+    if g.user["role"] != ADMIN:
+        abort(403, "仅平台管理者可操作")
 
 
 def users():
     return [dict(r) for r in g.db.execute("SELECT id,name,role FROM users ORDER BY id")]
 
 
-def history(p, exclude=0):
-    return g.db.execute(
-        "SELECT * FROM issues WHERE project=? AND id!=? ORDER BY id DESC", (p, exclude)
-    ).fetchall()
+def history(p, exclude=0, *, summary=False):
+    scope, params = issue_scope(g.user)
+    columns = (
+        """id,title,kind,module,priority,state,owner,author,created,updated,closed,
+               json_extract(prediction,'$.kind') AS initial"""
+        if summary
+        else "*"
+    )
+    return [
+        dict(r)
+        for r in g.db.execute(
+            f"SELECT {columns} FROM issues WHERE project=? AND id!=? AND {scope} ORDER BY id DESC",
+            (p, exclude, *params),
+        )
+    ]
 
 
 def issue(i):
-    row = g.db.execute("SELECT * FROM issues WHERE id=?", (i,)).fetchone()
+    scope, params = issue_scope(g.user)
+    row = g.db.execute(
+        f"SELECT * FROM issues WHERE id=? AND {scope}", (i, *params)
+    ).fetchone()
     if row is None:
-        abort(404, "工单不存在")
+        abort(404, "工单不存在或不可访问")
     return dict(row)
 
 
@@ -96,14 +111,14 @@ def transition(row):
         if not note:
             abort(400, "请填写评论")
     elif act == "分诊":
-        lead()
+        require_admin()
         if state not in STATES[:2]:
             abort(409, "当前状态不可分诊")
         owner = g.data.get("owner")
         if type(owner) != int or owner not in [
-            u["id"] for u in users() if u["role"] == "开发"
+            u["id"] for u in users() if u["role"] == MEMBER
         ]:
-            abort(400, "请选择开发人员")
+            abort(400, "请选择普通用户作为处理人")
         updates = dict(
             kind=choice("kind", TYPES[:-1]),
             module=choice("module", BOOK),
@@ -121,8 +136,8 @@ def transition(row):
             ]
         ).rstrip(" ·")
     elif act in ("开始处理", "更新清单", "提交验证"):
-        if uid != row["owner"]:
-            abort(403, "请由被分派的开发人员操作")
+        if role != MEMBER or uid != row["owner"]:
+            abort(403, "请由当前受派的普通用户操作")
         if state != ("待处理" if act == "开始处理" else "处理中"):
             abort(409, "状态不匹配")
         if act == "开始处理":
@@ -142,8 +157,7 @@ def transition(row):
                     abort(400, "请完成全部清单并填写解决方案")
                 updates.update(state="待验证", solution=note)
     elif act in ("验证通过", "退回", "重新打开"):
-        if role not in ("测试", "负责人"):
-            abort(403, "需要验证权限")
+        require_admin()
         if state != ("已关闭" if act == "重新打开" else "待验证"):
             abort(409, "当前状态无法执行此操作")
         if not note:
@@ -168,7 +182,7 @@ def transition(row):
 def create_app(path=None, demo=True):
     if path is None:
         (ROOT / "data").mkdir(exist_ok=True)
-        path = ROOT / "data" / ("demo.db" if demo else "team.db")
+        path = ROOT / "data" / ("demo-v3.db" if demo else "team.db")
     initialize(path, demo)
     app = Flask(
         __name__, static_folder=str(ROOT / "frontend"), static_url_path="/assets"
@@ -246,8 +260,14 @@ def create_app(path=None, demo=True):
         u = g.db.execute(
             "SELECT * FROM users WHERE login=?", (string("login", 40),)
         ).fetchone()
-        if not u or not check_password_hash(u["password"], string("password", 128)):
+        if (
+            not u
+            or u["role"] not in ROLES
+            or not check_password_hash(u["password"], string("password", 128))
+        ):
             abort(401, "账号或密码错误")
+        if "role" in g.data and g.data["role"] != u["role"]:
+            abort(403, "所选身份与账号不符，请切换登录身份")
         session.clear()
         session["id"] = u["id"]
         return jsonify(ok=True)
@@ -259,7 +279,7 @@ def create_app(path=None, demo=True):
 
     @app.post("/api/projects")
     def project():
-        lead()
+        require_admin()
         try:
             with g.db:
                 i = g.db.execute(
@@ -275,19 +295,12 @@ def create_app(path=None, demo=True):
             abort(404, "项目不存在")
         if request.method == "GET":
             if op == "release":
+                require_admin()
                 return jsonify(assistant.overview(history(p)))
             if op == "issues":
-                return jsonify(
-                    [
-                        dict(r)
-                        for r in g.db.execute(
-                            'SELECT id,title,kind,module,priority,state,owner,author,created,updated,closed,json_extract(prediction,"$.kind") AS initial FROM issues WHERE project=? ORDER BY id DESC',
-                            (p,),
-                        )
-                    ]
-                )
+                return jsonify(history(p, summary=True))
             if op == "events":
-                lead()
+                require_admin()
                 return jsonify(
                     [
                         dict(r)
@@ -304,13 +317,17 @@ def create_app(path=None, demo=True):
                 abort(400, "编号格式有误")
             previous = string("previous", 500, False)
             result = assistant.lookup(question, history(p), g.user, users(), focus)
-            if g.data.get("deep") is True and result["source"] != "未找到":
+            if g.data.get("deep") is True and result["source"] not in (
+                "未找到",
+                "权限说明",
+                "身份与权限",
+            ):
                 result["suggestion"], result["warning"] = assistant.generate(
-                    question, result, previous
+                    question, result, previous, g.user["role"]
                 )
             return jsonify(result)
         elif op == "import":
-            lead()
+            require_admin()
             repo = string("repo", 160).lower()
             if not re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", repo) or repo.split("/")[
                 1
@@ -381,7 +398,11 @@ def create_app(path=None, demo=True):
             prediction=json.loads(row["prediction"]),
             checked=json.loads(row["checked"]),
             tasks=guide(row["kind"], row["module"]),
-            recommend=suggest(users(), prior, row["module"]),
+            recommend=(
+                suggest(users(), prior, row["module"])
+                if g.user["role"] == ADMIN
+                else None
+            ),
             related=similar(row["title"], row["body"], prior),
             events=[
                 dict(r)
@@ -390,6 +411,12 @@ def create_app(path=None, demo=True):
                 )
             ],
         )
+        # Historic decisions may cite an issue to which the assignee has no access.
+        if g.user["role"] != ADMIN:
+            pred = row["prediction"]
+            pred["evidence"] = [
+                re.sub(r"参考已分诊 #\d+", "参考历史分诊", e) for e in pred["evidence"]
+            ]
         return jsonify(row)
 
     return app

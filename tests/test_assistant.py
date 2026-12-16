@@ -7,7 +7,7 @@ from .test_platform import sign, post
 
 @pytest.fixture(scope="module")
 def client(tmp_path_factory):
-    return sign(create_app(tmp_path_factory.mktemp("ai") / "qa.db"), "lead")
+    return sign(create_app(tmp_path_factory.mktemp("ai") / "qa.db"), "admin")
 
 
 def ask(client, q, p=1, **args):
@@ -20,11 +20,11 @@ def ask(client, q, p=1, **args):
     "q,word",
     [
         ("这个平台有什么功能？", "分派"),
-        ("怎么导入GitHub上的issue？", "负责人"),
+        ("怎么导入GitHub上的issue？", "平台管理者"),
         ("如何使用看板？", "五列"),
-        ("如何创建项目？", "负责人"),
+        ("如何创建项目？", "平台管理者"),
         ("如何创建 Issue？", "右上角"),
-        ("怎么完成验证？", "测试"),
+        ("怎么完成验证？", "平台管理者"),
         ("平台用什么语言开发的？", "Python"),
         ("项目有什么创新？", "动态回归清单"),
         ("哪些问题最紧急？", "共 4 条"),

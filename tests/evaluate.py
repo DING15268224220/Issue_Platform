@@ -56,7 +56,7 @@ if __name__ == "__main__":
         client = create_app(d + "/eval.db").test_client()
         h = {"X-TraceKit": "1"}
         client.post(
-            "/api/login", headers=h, json=dict(login="lead", password="trace123")
+            "/api/login", headers=h, json=dict(login="admin", password="trace123")
         )
         times = []
         for j in range(100):

@@ -15,6 +15,8 @@ const brand = `<div class="brand"><img width="34" src="/assets/logo.svg" alt="">
 const pages = {
   ai: ["AI 项目助手", "Sparkles"],
   release: ["发布检查", "Radar"],
+  submitted: ["我提交的", "Send"],
+  team: ["成员负载", "Gauge"],
   home: ["项目概览", "LayoutDashboard"],
   list: ["Issue 列表", "CircleDot"],
   mine: ["我的任务", "ListChecks"],
@@ -68,15 +70,20 @@ const count = (rows, fn) => rows.filter(fn).length;
 const openRow = (r) => r.state != "已关闭";
 const urgent = (r) => r.priority < "P2";
 const pending = (r) => r.state == "待分诊";
-const lead = () => me.role == "负责人";
+const lead = () => me?.role == "平台管理者";
 const mine = (r) =>
-  me.role == "报告人"
-    ? r.author == me.id
-    : me.role == "开发"
-      ? r.owner == me.id && ["待处理", "处理中"].includes(r.state)
-      : me.role == "测试"
-        ? r.state == "待验证"
-        : pending(r) || r.state == "待验证";
+  lead()
+    ? pending(r) || r.state == "待验证"
+    : r.owner == me.id && ["待处理", "处理中"].includes(r.state);
+const pageTitle = (k) =>
+  (lead()
+    ? { home: "管理总览", mine: "待我审核" }
+    : {
+        home: "个人工作台",
+        list: "相关工单",
+        mine: "我的任务",
+        cases: "我的解决方案",
+      })[k] || pages[k][0];
 const username = (id) => info.users.find((u) => u.id == id)?.name || "未分派";
 const avatar = (id) =>
   id
@@ -135,17 +142,30 @@ async function api(path, data) {
 window.addEventListener("unhandledrejection", (e) =>
   toast(e.reason?.message || "请求失败，请稍后重试"),
 );
-function login() {
+function login(role = "普通用户") {
   root.innerHTML = `<main class="login"><section>${brand}<div class="logincopy"><small>ISSUE INTELLIGENCE</small><h1>Issue 自动分类、缺陷分析<br>与开发辅助系统</h1><p>从问题报告到修复验证，每一步都有据可查。</p></div>
  <div class="art"><span></span><span></span><span>${icon("GitBranch", 72)}</span><b>${icon("Bug", 24)}</b><b>${icon("Check", 26)}</b></div>
- </section><article><div>${brand}<h1>登录工作台</h1><p>使用团队账号继续</p>
- <form id="login"><label>账号<input name="login" placeholder="输入账号" autocomplete="username" required></label><label>密码<input name="password" type="password" placeholder="输入密码" autocomplete="current-password" required></label>
+ </section><article><div>${brand}<h1>登录工作台</h1>
+ <div class="identity" aria-label="登录身份">${["普通用户", "平台管理者"].map((r, i) => `<button data-role="${r}" aria-pressed="${role == r}">${icon(i ? "ShieldCheck" : "UserRound", 17)}${r}</button>`).join("")}</div>
+ <p class="hint">${role == "普通用户" ? "提交问题、跟踪反馈，处理分派给你的任务。" : "分派工单、验收方案，查看团队负载和发布风险。"}</p>
+ <form id="login"><input type="hidden" name="role" value="${role}"><label>账号<input name="login" placeholder="输入账号" autocomplete="username" required></label><label>密码<input name="password" type="password" placeholder="输入密码" autocomplete="current-password" required></label>
  <button class="primary wide">登录 ${icon("ArrowRight")}</button></form>
- ${info.demo.length ? `<div class="sep">一键体验演示角色</div><div class="roles">${info.demo.map(([u, n, r], i) => `<button data-demo="${u}"><span class="avatar a${(i + 1) % 5}">${n[0]}</span>${n} · ${r}</button>`).join("")}</div>` : ""}
+ ${
+   info.demo.length
+     ? `<div class="sep">演示账号 · 点击直接进入</div>
+ <div class="demoAccounts">${info.demo.map(([u, n, r], i) => `<button data-demo="${u}" class="${i ? "" : "administrator"}" title="${r} · ${u}"><span class="avatar a${i + 1}">${n[0]}</span><span>${n}<small>${r}</small></span>${i ? "" : icon("ShieldCheck")}</button>`).join("")}</div>`
+     : ""
+ }
  </div></article></main>`;
 }
 async function boot(id) {
   resetStudio();
+  revision++;
+  rows = [];
+  logs = [];
+  current = null;
+  modal.close();
+  modal.replaceChildren();
   info = await api("/api/session");
   me = info.user;
   if (!me) return login();
@@ -169,19 +189,20 @@ async function load() {
 }
 async function go(k, params = {}) {
   modal.close();
-  page = k;
+  page =
+    !lead() && ["events", "release", "stats", "team"].includes(k) ? "home" : k;
   filter = params;
   index = 0;
   if (await load()) render();
 }
 function render() {
   const nav = (k) =>
-    `<button class="nav ${page == k ? "active" : ""}" data-page="${k}">${icon(pages[k][1], 19)}${pages[k][0]}${k == "mine" ? `<small>${count(rows, mine)}</small>` : ""}</button>`;
-  const title = pages[page][0];
-  root.innerHTML = `<div id="mask" data-action="menu"></div><aside>${brand}
+    `<button class="nav ${page == k ? "active" : ""}" data-page="${k}">${icon(pages[k][1], 19)}${pageTitle(k)}${k == "mine" ? `<small>${count(rows, mine)}</small>` : ""}</button>`;
+  const title = pageTitle(page);
+  root.innerHTML = `<div id="mask" data-action="menu"></div><aside class="${lead() ? "adminSpace" : "memberSpace"}">${brand}
  <div class="project">${icon("Boxes", 20)}<select id="project" aria-label="切换项目">${opts(info.projects, project)}${lead() ? '<option value="new">＋ 新建项目</option>' : ""}</select>${icon("ChevronDown", 15)}</div>
- <small>工作空间</small>${nav("home")}${nav("list")}${nav("mine")}${nav("ai")}
- <small>分析与沉淀</small>${nav("stats")}${nav("release")}${nav("cases")}${lead() ? nav("events") : ""}
+ <small>${lead() ? "项目管理" : "个人空间"}</small>${nav("home")}${nav("mine")}${lead() ? "" : nav("submitted")}${nav("list")}${nav("ai")}
+ <small>${lead() ? "分析与审计" : "经验积累"}</small>${lead() ? nav("team") + nav("stats") + nav("release") : ""}${nav("cases")}${lead() ? nav("events") : ""}
  <div class="spacer"></div>
  ${lead() ? `<button class="nav" data-action="import">${icon("Download")}导入 GitHub Issues</button>` : ""}
  <div class="account">${avatar(me.id)}<div>${esc(me.name)}<small>${me.role}${info.demo ? " · 演示" : ""}</small></div><button title="退出登录" data-action="logout">${icon("LogOut", 17)}</button></div>
@@ -196,7 +217,7 @@ function render() {
        )}</select></div>`
      : studioAction()
  }</div>
- ${page == "ai" ? chatPanel() : page == "release" ? releaseView() : page == "home" ? home() : page == "stats" ? stats() : page == "events" ? events() : listing()}</main></div>`;
+ ${page == "team" ? teamView() : page == "ai" ? chatPanel() : page == "release" ? releaseView() : page == "home" ? home() : page == "stats" ? stats() : page == "events" ? events() : listing()}</main></div>`;
   if (page == "ai") positionChat();
   if ($("#results")) results();
 }
@@ -282,6 +303,7 @@ function donut() {
 }
 const riskSort = (a, b) => a.priority.localeCompare(b.priority) || b.id - a.id;
 function home() {
+  if (!lead()) return memberView();
   const queue = rows.filter(pending).sort(riskSort);
   return (
     pulse() +
@@ -355,7 +377,7 @@ function listing() {
    ["state", "全部状态", info.states],
    ["priority", "优先级", info.priorities],
    ["module", "全部模块", info.modules],
-   ["owner", "处理人", info.users.filter((u) => u.role == "开发")],
+   ["owner", "处理人", info.users.filter((u) => u.role == "普通用户")],
  ]
    .map(([k, t, a]) =>
      page == "cases" && k == "state"
@@ -368,6 +390,7 @@ function listing() {
 function filtered() {
   return rows.filter(
     (r) =>
+      (page != "submitted" || r.author == me.id) &&
       (page != "mine" || mine(r)) &&
       (page != "cases" || r.closed) &&
       (!filter.risk || (urgent(r) && openRow(r))) &&
@@ -382,7 +405,7 @@ function filtered() {
 function results() {
   const data = filtered(),
     limit = 12;
-  if (board && ["list", "mine"].includes(page)) {
+  if (board && ["list", "mine", "submitted"].includes(page)) {
     $("#results").innerHTML = kanban(data);
     return;
   }
@@ -453,12 +476,12 @@ function preview() {
 }
 function triage(r) {
   const m = r.recommend;
-  return `<h3>人工分诊</h3>${m ? `<p>建议分派给 ${esc(m.name)} · 在手 ${m.load} 项，同模块已关闭 ${m.experience} 项</p>` : "<p>请先在团队库创建开发账号。</p>"}
+  return `<h3>人工分诊</h3>${m ? `<p>建议分派给 ${esc(m.name)} · 在手 ${m.load} 项，同模块已关闭 ${m.experience} 项</p>` : "<p>请先在团队库创建普通用户账号。</p>"}
  <form id="triage"><div class="grid2">${[
    ["kind", "类型", info.types.slice(0, -1)],
    ["priority", "优先级", info.priorities],
    ["module", "模块", info.modules],
-   ["owner", "处理人", info.users.filter((u) => u.role == "开发")],
+   ["owner", "处理人", info.users.filter((u) => u.role == "普通用户")],
  ]
    .map(
      ([k, l, a]) =>
@@ -470,7 +493,7 @@ function triage(r) {
 }
 function controls(r) {
   const canDev = r.owner == me.id,
-    qa = lead() || me.role == "测试";
+    qa = lead();
   let actions = [];
   if (r.state == "待处理" && canDev)
     return '<button class="primary" data-action="start">开始处理</button>';
@@ -668,7 +691,13 @@ const actions = {
     ),
 };
 async function sign(data) {
-  await api("/api/login", data);
+  try {
+    await api("/api/login", data);
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  notice.classList.remove("on");
   await boot();
 }
 document.addEventListener("click", async (e) => {
@@ -691,7 +720,16 @@ document.addEventListener("click", async (e) => {
     return results();
   }
   if (d.id) return openIssue(d.id);
-  if (d.demo) return sign({ login: d.demo, password: "trace123" });
+  if (d.role) {
+    if (d.role != $("#login [name=role]").value) login(d.role);
+    return;
+  }
+  if (d.demo)
+    return sign({
+      login: d.demo,
+      password: "trace123",
+      role: info.demo.find((x) => x[0] == d.demo)[2],
+    });
   if (d.filter) return go("list", JSON.parse(d.filter));
   if (d.kind) return go("list", { kind: d.kind });
   if (d.module) return go("list", { kind: "缺陷", module: d.module });

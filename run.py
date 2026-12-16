@@ -8,6 +8,7 @@ from werkzeug.security import generate_password_hash
 from waitress import serve
 from backend.app import create_app
 from backend.storage import connect
+from backend.roles import ROLES
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -20,10 +21,8 @@ if __name__ == "__main__":
     app = create_app(demo=not (args.team or args.add))
     if args.add:
         login, name, role = args.add
-        if role not in ["负责人", "开发", "测试", "报告人"] or not all(
-            0 < len(x.strip()) <= 40 for x in args.add
-        ):
-            parser.error("请检查用户名、姓名和角色")
+        if role not in ROLES or not all(0 < len(x.strip()) <= 40 for x in args.add):
+            parser.error("请检查用户名、姓名，身份须为普通用户或平台管理者")
         password = getpass.getpass("Password (10-128): ").strip()
         if not 10 <= len(password) <= 128:
             parser.error("密码长度有误")

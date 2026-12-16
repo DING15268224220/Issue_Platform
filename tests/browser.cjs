@@ -49,7 +49,34 @@ with TemporaryDirectory() as d:
       await click(".rowtitle");
     };
     await p.goto("http://127.0.0.1:" + port);
-    await role("user");
+    assert.equal(await p.locator("[data-role]").count(), 2);
+    assert.equal(await p.locator("[data-demo]").count(), 4);
+    await click('[data-role="平台管理者"]');
+    await p.fill("[name=login]", "yurong");
+    await p.fill("[name=password]", "trace123");
+    await click("#login button");
+    await p.getByText("所选身份与账号不符，请切换登录身份").waitFor();
+    assert.equal(await p.locator("aside").count(), 0);
+    await role("jiangqichun");
+    await p.waitForSelector(".memberGrid");
+    assert.equal(
+      await p
+        .locator(
+          "[data-page=stats], [data-page=events], [data-page=release], [data-action=import], [data-page=team]",
+        )
+        .count(),
+      0,
+    );
+    assert.match(await p.innerText(".account"), /蒋奇纯/);
+    await click("aside [data-page=ai]");
+    await p.waitForSelector("#ask");
+    if (await p.locator("#deep").count()) await p.uncheck("#deep");
+    await p.fill("#ask textarea", "#82 是什么？");
+    await p.press("#ask textarea", "Enter");
+    await p.waitForSelector(".answer");
+    assert.match(await p.innerText(".answer"), /没有找到/);
+    assert.equal(await p.locator(".ref").count(), 0);
+    await role("ligen");
     await click("[data-action=new]");
     await p.fill("#create input", "测试数据丢失 <svg onload=alert(1)>");
     await p.fill("#create textarea", "环境：Edge");
@@ -59,7 +86,7 @@ with TemporaryDirectory() as d:
     assert.equal(await p.locator("dialog h1 svg").count(), 0);
     assert.equal(await p.locator("#triage").count(), 0);
     await p.keyboard.press("Escape");
-    await role("lead");
+    await role("admin");
     const total = Number(await p.locator('[data-kind="缺陷"] b').textContent());
     await click('[data-kind="缺陷"]');
     await p.waitForSelector("#results");
@@ -89,8 +116,12 @@ with TemporaryDirectory() as d:
     await click("#triage button");
     await p.waitForSelector(".modalbar .s1");
     await p.keyboard.press("Escape");
-    await role("dev");
+    await click("aside [data-page=team]");
+    await p.waitForSelector(".loadcards");
+    assert.equal(await p.locator(".loadcards button").count(), 3);
+    await role("yurong");
     await seek();
+    assert.equal(await p.locator("#triage").count(), 0);
     await click("[data-action=start]");
     await p.waitForSelector("#progress");
     await p.fill("#progress textarea", "修复并验证");
@@ -102,7 +133,7 @@ with TemporaryDirectory() as d:
     await click("#progress button");
     await p.waitForSelector(".modalbar .s3");
     await p.keyboard.press("Escape");
-    await role("qa");
+    await role("admin");
     await seek();
     await p.fill("#progress textarea", "回归通过");
     await click("#progress button");

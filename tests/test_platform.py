@@ -47,9 +47,9 @@ def test_missing():
 def test_auth(app):
     c = app.test_client()
     assert c.get("/api/projects/1/issues").status_code == 401
-    assert post(c, "login", login="dev", password="bad").status_code == 401
+    assert post(c, "login", login="yurong", password="bad").status_code == 401
     assert c.post("/api/login", json={}).status_code == 400
-    c = sign(app, "user")
+    c = sign(app, "ligen")
     assert c.get("/api/projects/1/events").status_code == 403
     assert post(c, "projects", name="test").status_code == 403
     assert post(c, "projects/1/import", repo="a/b").status_code == 403
@@ -58,8 +58,8 @@ def test_auth(app):
 
 
 def test_lifecycle(app):
-    lead, dev, other, user, qa = [
-        sign(app, x) for x in ("lead", "dev", "dev2", "user", "qa")
+    lead, dev, other, user = [
+        sign(app, x) for x in ("admin", "yurong", "jiangqichun", "ligen")
     ]
     p = post(lead, "projects", name="test").json["id"]
     url = f"projects/{p}/issues"
@@ -81,24 +81,25 @@ def test_lifecycle(app):
 
     args = dict(owner=2, kind="新功能", priority="P2", module="前端界面")
     act(user, "分诊", 403, **args)
-    act(lead, "分诊", 400, **{**args, "owner": 5})
+    act(lead, "分诊", 400, **{**args, "owner": 1})
     r = act(lead, "分诊", **args)
     assert r["prediction"]["kind"] == "待判断"
     preview = post(user, f"projects/{p}/preview", title="高亮光标").json
     assert preview["kind"] == "新功能" and preview["related"][0]["score"] == 100
     assert not post(user, "projects/2/preview", title="高亮光标").json["related"]
-    act(other, "开始处理", 403)
-    act(qa, "验证通过", 409, note="测试")
+    act(other, "开始处理", 404)
+    act(user, "开始处理", 403)
+    act(lead, "验证通过", 409, note="测试")
     act(dev, "开始处理")
     act(dev, "更新清单", 400, checked=[-1])
     act(dev, "提交验证", 400, note="done")
     act(dev, "更新清单", checked=[0, 1, 2])
     act(dev, "提交验证", note="初稿")
     act(dev, "验证通过", 403, note="ok")
-    assert act(qa, "退回", note="失败")["checked"] == []
+    assert act(lead, "退回", note="失败")["checked"] == []
     act(dev, "更新清单", checked=[0, 1, 2])
     act(dev, "提交验证", note="修正版")
-    assert act(qa, "验证通过", note="ok")["closed"]
+    assert act(lead, "验证通过", note="ok")["closed"]
     assert (
         post(user, f"projects/{p}/preview", title="高亮光标").json["related"][0][
             "solution"
@@ -114,7 +115,7 @@ def test_lifecycle(app):
 
 
 def test_import(app, monkeypatch):
-    lead = sign(app, "lead")
+    lead = sign(app, "admin")
     url = "projects/1/import"
     row = {"number": 101, "title": "API error", "body": None}
     assert post(lead, url, repo="https://example.com").status_code == 400
@@ -144,7 +145,7 @@ def test_team(tmp_path):
     p = tmp_path / "team.db"
     c = create_app(p, False).test_client()
     assert c.get("/api/session").json["demo"] == []
-    assert post(c, "login", login="lead", password="trace123").status_code == 401
+    assert post(c, "login", login="admin", password="trace123").status_code == 401
     db = connect(p)
     assert not db.execute("SELECT * FROM issues").fetchall()
     db.close()

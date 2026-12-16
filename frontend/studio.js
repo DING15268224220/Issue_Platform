@@ -25,7 +25,7 @@ function pulse() {
   const n = count(rows, (r) => openRow(r) && urgent(r));
   return `<section class="pulse">${ribbon()}<div class="summary"><div class="overline">${icon("Sparkles", 16)} TRACEKIT　/　项目速览</div>
  <h2>${esc(me.name)}，${n ? `有 ${n} 项高优先级问题待跟进` : "暂无未关闭的高优先级问题"}</h2>
- <p>${count(rows, pending)} 项待分诊　·　${count(rows, (r) => r.state == "待验证")} 项待验证　·　${count(rows, mine)} 项我的任务</p></div>
+ <p>${count(rows, pending)} 项待分诊　·　${count(rows, (r) => r.state == "待验证")} 项待验证　·　${count(rows, mine)} 项待审核</p></div>
  <button class="consult" data-page="ai">${icon("Sparkles", 17)}问问项目助手 ${icon("ArrowRight", 16)}</button></section>`;
 }
 function starters() {
@@ -33,7 +33,11 @@ function starters() {
   const list = [
     ["TriangleAlert", "排查风险", "哪些问题最紧急？"],
     ["ListChecks", "我的工作", "我的任务有哪些？"],
-    ["BookOpen", "操作指引", "如何导入 GitHub 上的 Issue？"],
+    [
+      "BookOpen",
+      "操作指引",
+      lead() ? "如何导入 GitHub 上的 Issue？" : "如何提交验证？",
+    ],
     [
       "Bug",
       "工单分析",
@@ -44,7 +48,7 @@ function starters() {
 }
 function conversation() {
   if (!thread.length)
-    return `<div class="welcome">${gem()}<h1>想了解项目的哪一部分？</h1><p>可查询当前项目的工单、风险和解决方案，也能询问平台操作。</p>${starters()}</div>`;
+    return `<div class="welcome">${gem()}<h1>${lead() ? "想了解项目的哪一部分？" : "今天想了解什么？"}</h1><p>${lead() ? "可查询当前项目的工单、风险和解决方案，也能询问平台操作。" : "仅查询你提交或受派的工单，也可询问平台操作。"}</p>${starters()}</div>`;
   return thread
     .map(
       (
@@ -57,7 +61,7 @@ function conversation() {
  ${res.refs.map((r) => `<button class="ref" data-id="${r.id}">${pri(r.priority)}<b>#${r.id}</b><span>${esc(r.title)}</span><small>${r.state} · ${esc(r.owner)}</small>${icon("ChevronRight", 15)}</button>`).join("")}
  ${res.suggestion ? `<div class="advice"><strong>${icon("Sparkles", 15)} 千问 · 参考建议</strong><div class="answer">${esc(res.suggestion)}</div></div>` : ""}
  ${res.warning ? `<p>${esc(res.warning)}</p>` : ""}
- <div class="follow"><button data-copy="${i}">${icon("Copy", 14)}复制</button>${res.focus ? `<button data-ask="#${res.focus} 怎么排查，有类似案例吗？">排查 #${res.focus}</button>` : ""}<button data-page="release">发布检查 ${icon("ArrowRight", 13)}</button></div>`
+ <div class="follow"><button data-copy="${i}">${icon("Copy", 14)}复制</button>${res.focus ? `<button data-ask="#${res.focus} 怎么排查，有类似案例吗？">排查 #${res.focus}</button>` : ""}<button data-page="${lead() ? "release" : "mine"}">${lead() ? "发布检查" : "我的任务"} ${icon("ArrowRight", 13)}</button></div>`
      : error
        ? `<p>${esc(error)}</p><button data-ask="${esc(q)}">重试</button>`
        : `<span class="thinking">${deep && info.ai ? "正在核对项目记录并在本机生成建议…" : "正在查找项目记录…"}</span>`
@@ -167,11 +171,13 @@ function kanban(data) {
     .join("")}</div>`;
 }
 function studioAction() {
+  if (page == "team")
+    return `<button class="outline" data-ask="开发人员的工作量如何？">${icon("Sparkles", 16)}分析负载</button>`;
   if (page == "ai")
     return `<button class="outline" data-action="clearChat">${icon("Plus", 15)}新对话</button>`;
   if (page == "release")
     return `<button class="outline" data-action="weekly">${icon("Download", 15)}下载周报</button>`;
-  return `<div class="viewtools">${["list", "mine"].includes(page) ? `<button data-action="board" class="outline">${icon(board ? "ListChecks" : "PanelsTopLeft", 16)}${board ? "列表" : "看板"}</button>` : ""}<button class="outline" data-action="export">${icon("Download", 16)}导出 CSV</button></div>`;
+  return `<div class="viewtools">${["list", "mine", "submitted"].includes(page) ? `<button data-action="board" class="outline">${icon(board ? "ListChecks" : "PanelsTopLeft", 16)}${board ? "列表" : "看板"}</button>` : ""}<button class="outline" data-action="export">${icon("Download", 16)}导出 CSV</button></div>`;
 }
 document.addEventListener("keydown", (e) => {
   if (
@@ -187,3 +193,79 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("change", (e) => {
   if (e.target.id == "deep") deep = e.target.checked;
 });
+function memberView() {
+  const tasks = rows.filter(mine).sort(riskSort),
+    submitted = rows
+      .filter((x) => x.author == me.id)
+      .sort((a, b) => b.updated - a.updated);
+  const assigned = rows.filter((x) => x.owner == me.id);
+  const stats = [
+    ["ListChecks", "需我处理", tasks.length, 'data-page="mine"', 0],
+    ["Send", "我提交的", submitted.length, 'data-page="submitted"', 1],
+    [
+      "Timer",
+      "等待验收",
+      count(assigned, (r) => r.state == "待验证"),
+      `data-filter='{"owner":${me.id},"state":"待验证"}'`,
+      2,
+    ],
+    [
+      "CircleCheckBig",
+      "相关已关闭",
+      count(rows, (r) => r.closed),
+      'data-page="cases"',
+      3,
+    ],
+  ];
+  return `<section class="pulse personal">${ribbon()}<div class="summary"><div class="overline">${icon("UserRound", 16)} TRACEKIT　/　个人空间</div><h2>${esc(me.name)}，${tasks.length ? `有 ${tasks.length} 项任务需要你处理` : "当前任务已处理完毕"}</h2><p>${count(tasks, (r) => r.state == "待处理")} 项待开始　·　${count(tasks, (r) => r.state == "处理中")} 项处理中　·　${count(submitted, pending)} 项提交待分诊</p></div><button class="consult" data-ask="我的任务有哪些？">${icon("Sparkles", 17)}梳理我的任务 ${icon("ArrowRight", 16)}</button></section>
+ <div class="metrics">${stats.map(([ic, label, n, attr, c]) => `<button class="metric card" ${attr}><span><i style="--c:${colors[c]}">${icon(ic, 17)}</i>${label}</span><strong>${n}</strong>${icon("ArrowUpRight", 18)}</button>`).join("")}</div>
+ <div class="memberGrid">
+ <section class="card"><div class="bar"><h2>优先处理</h2><button data-page="mine" class="link">全部任务 ${icon("ArrowRight", 15)}</button></div>
+ ${
+   tasks
+     .slice(0, 5)
+     .map(
+       (r) =>
+         `<button class="focusTask" data-id="${r.id}"><div>${pri(r.priority)}<small>#${r.id}　${r.module}</small>${statusTag(r.state)}</div><b>${esc(r.title)}</b><div><small>${r.state == "待处理" ? "查看详情并开始处理" : "继续完成回归清单"}</small>${icon("ChevronRight", 15)}</div></button>`,
+     )
+     .join("") || empty("暂无需要处理的任务")
+ }</section>
+ <section class="card"><div class="bar"><h2>我的提交动态</h2><button class="link" data-page="submitted">查看全部 ${icon("ArrowRight", 15)}</button></div>
+ ${
+   submitted
+     .slice(0, 5)
+     .map(
+       (r) =>
+         `<button class="progressRow" data-id="${r.id}"><div>${statusTag(r.state)}<small>${age(r.updated)}</small></div><b>#${r.id}　${esc(r.title)}</b><span class="steps" aria-label="当前为${r.state}">${info.states.map((s, i) => `<i class="${i <= info.states.indexOf(r.state) ? "filled" : ""}"></i>`).join("")}</span></button>`,
+     )
+     .join("") || empty("提交 Issue 后可在这里追踪进度")
+ }</section>
+ </div>
+ <div class="charts">${trend(rows)}${donut()}</div><p class="muted">个人统计仅包含你提交或受派的工单，同一工单只计一次。</p>`;
+}
+function teamView() {
+  const members = info.users
+    .filter((u) => u.role == "普通用户")
+    .map((u) => {
+      const assigned = rows.filter((r) => r.owner == u.id);
+      return { ...u, open: count(assigned, openRow), assigned };
+    })
+    .sort((a, b) => b.open - a.open);
+  const max = Math.max(1, ...members.map((u) => u.open));
+  return `<section class="card pad"><h2>成员任务分布</h2><p class="muted">在手量包含待处理、处理中和待验证。点击成员查看该成员在当前项目的受派记录。</p>
+ <div class="loadcards">${
+   members
+     .map(
+       (u) =>
+         `<button data-filter='{"owner":${u.id}}'><div>${person(u.id)} ${icon("ChevronRight", 15)}</div><strong>${u.open} <small>项在手</small></strong><span class="loadbar"><i style="width:${(100 * u.open) / max}%"></i></span>${info.states
+           .slice(1)
+           .map(
+             (s) =>
+               `<div>${statusTag(s)} <b>${count(u.assigned, (r) => r.state == s)}</b></div>`,
+           )
+           .join("")}</button>`,
+     )
+     .join("") || empty("暂无普通用户")
+ }</div></section>
+ <section class="card"><div class="bar"><h2>待管理者验收</h2><button class="link" data-filter='{"state":"待验证"}'>查看全部 ${icon("ArrowRight", 15)}</button></div>${table(rows.filter((r) => r.state == "待验证").sort(riskSort))}</section>`;
+}

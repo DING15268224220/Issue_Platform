@@ -10,6 +10,7 @@ from threading import Lock
 from install_ai import MODEL, verify
 from .engine import BOOK, STATES, TYPES, features, guide, similar
 from .storage import now
+from .roles import ADMIN, MEMBER, mine
 
 GUIDES = [
     (
@@ -30,12 +31,12 @@ GUIDES = [
     (
         "分工建议",
         "推荐人 推荐开发 推荐分派 分派建议",
-        "按每名开发者的在手任务数乘二，再减去同模块结案数（最多抵扣三分），推荐成本最低的人。负责人根据实际情况选择。",
+        "按每名普通用户的在手任务数乘二，再减去同模块结案数（最多抵扣三分），推荐成本最低的人。平台管理者根据实际情况选择。",
     ),
     (
         "项目流程",
         "上手 新手 入门 使用这个平台 使用这个系统 如何使用平台 项目流程 工单流程 协作流程 生命周期 使用流程",
-        "先新建 Issue，再由负责人确认分类和分派。受派开发人员完成检查清单并提交解决方案。测试人员或负责人验证后关闭或退回，关闭的记录进入解决方案库。",
+        "先新建 Issue，再由平台管理者确认分类和分派。受派普通用户完成检查清单并提交解决方案。平台管理者验证后关闭或退回，关闭的记录进入解决方案库。",
     ),
     (
         "缺陷分析",
@@ -45,7 +46,7 @@ GUIDES = [
     (
         "创新设计",
         "创新 特色 亮点 优势",
-        "平台支持可解释分类、相似案例检索、动态回归清单、按负载和经验推荐开发者、改判复盘、发布检查、周报以及带工单引用的本地 AI 问答。",
+        "平台支持可解释分类、相似案例检索、动态回归清单、按负载和经验推荐处理人、改判复盘、发布检查、周报以及带工单引用的本地 AI 问答。",
     ),
     (
         "新建与补充",
@@ -55,37 +56,37 @@ GUIDES = [
     (
         "分诊与分派",
         "分诊 分派 分配 指派 改派 认领 接单 转交",
-        "负责人在待分诊队列打开工单，确认类型、模块、优先级和开发人员，点击「确认分派」。只有待分诊或待处理可分派。开始处理后无法直接换人。",
+        "平台管理者在待分诊队列打开工单，确认类型、模块、优先级和普通用户处理人，点击「确认分派」。只有待分诊或待处理可分派。开始处理后无法直接换人。",
     ),
     (
-        "开发送验",
+        "受派处理",
         "开发 修复 清单 送验 提交验证 开始处理",
-        "被分派的开发人员在「我的任务」打开待处理工单并开始处理。核对每项开发与回归清单，填入解决方案和测试结果，再提交验证。",
+        "受派普通用户在「我的任务」打开待处理工单并开始处理。核对每项开发与回归清单，填入解决方案和测试结果，再提交验证。",
     ),
     (
         "验证与重开",
         "验证 关闭 退回 重开 重新打开 验收 回归",
-        "测试人员或负责人打开待验证工单，填写验证意见后通过或退回。已关闭的工单可填写原因并重新打开。退回和重开会重置清单与当前方案，原记录保留在活动中。",
+        "平台管理者打开待验证工单，填写验证意见后通过或退回。已关闭的工单可填写原因并重新打开。退回和重开会重置清单与当前方案，原记录保留在活动中。",
     ),
     (
         "导入 GitHub",
         "github 导入 同步 仓库 限流 json",
-        "仅负责人可用左下角导入入口。输入 owner/repo，在线读取最近 30 条开放记录并排除 PR。限流时可选本地 JSON 数组。重复来源跳过，不会回写或持续同步。",
+        "仅平台管理者可用左下角导入入口。输入 owner/repo，在线读取最近 30 条开放记录并排除 PR。限流时可选本地 JSON 数组。重复来源跳过，不会回写或持续同步。",
     ),
     (
         "分类依据",
         "分类 打分 证据 自动 评分 待判断",
-        "五类分别计分。标题每词 3 分，意图前缀加 1 分，正文新词每类至多 3 分。已分诊高相似案例可再加 2 分。最高分并列保留待判断，负责人最终确认。",
+        "五类分别计分。标题每词 3 分，意图前缀加 1 分，正文新词每类至多 3 分。已分诊高相似案例可再加 2 分。最高分并列保留待判断，平台管理者最终确认。",
     ),
     (
         "优先级",
         "优先级 p0 p1 p2 p3 严重程度",
-        "P0 关注数据丢失或服务中断，P1 关注失败和阻断，常规为 P2，普通文档和咨询为 P3。自动建议需由负责人确认。",
+        "P0 关注数据丢失或服务中断，P1 关注失败和阻断，常规为 P2，普通文档和咨询为 P3。自动建议需由平台管理者确认。",
     ),
     (
         "项目与账号",
         "注册 账号 密码 团队 权限 切换项目 新建项目 创建项目 添加项目 建立项目 角色",
-        "左上角可切换项目，只有负责人能创建项目。团队模式由本机维护者通过 run.py --add 创建账号。报告人可提交和评论，开发推进本人任务，测试或负责人负责验收。团队成员可读全部项目。",
+        "左上角可切换项目，只有平台管理者能创建项目。团队模式由本机维护者通过 run.py --add 创建账号。普通用户可提交、跟踪本人提交或受派的工单，处理本人受派任务。平台管理者负责分诊、验收、项目分析和审计。",
     ),
     (
         "数据导出",
@@ -149,17 +150,6 @@ def overview(rows):
     )
 
 
-def mine(r, user):
-    role = user["role"]
-    if role == "报告人":
-        return r["author"] == user["id"]
-    if role == "开发":
-        return r["owner"] == user["id"] and r["state"] in STATES[1:3]
-    if role == "测试":
-        return r["state"] == "待验证"
-    return r["state"] in ["待分诊", "待验证"]
-
-
 def lookup(question, rows, user, users, focus=None):
     q = question.lower()
 
@@ -182,6 +172,47 @@ def lookup(question, rows, user, users, focus=None):
         ]
         return dict(answer=text, refs=refs, source=label, focus=focus_id)
 
+    admin = user["role"] == ADMIN
+    if not admin and has(
+        "发布",
+        "周报",
+        "全项目",
+        "全平台",
+        "所有人",
+        "负载",
+        "最忙",
+        "工作量",
+        "分工",
+        "操作日志",
+        "审计",
+        "团队统计",
+        "项目总数",
+    ):
+        return answer(
+            "此项属于平台管理者的工作区。普通用户可以查询本人提交或受派的工单，例如“我的任务有哪些？”",
+            label="权限说明",
+        )
+    if has(
+        "我的角色",
+        "我是什么身份",
+        "我是什么角色",
+        "我有什么权限",
+        "我的身份",
+        "我是谁",
+        "我的权限",
+        "我能做什么",
+        "我能看到",
+        "可以看到哪些",
+    ):
+        return answer(
+            f"{user['name']}，你的身份是{user['role']}。"
+            + (
+                "可查看全项目、分派、验收、导入、检查发布风险和查阅日志。"
+                if admin
+                else "可提交工单、跟踪本人提交或受派的工单，处理本人受派任务并提交验证。"
+            ),
+            label="身份与权限",
+        )
     ids = [int(i) for i in re.findall(r"(?:#|＃|编号|issue\s*)\s*(\d+)", q)]
     if (
         not ids
@@ -229,6 +260,10 @@ def lookup(question, rows, user, users, focus=None):
                 [by_id[i] for i in ids[:5]],
             )
         pred = json.loads(r["prediction"])
+        if not admin:
+            pred["evidence"] = [
+                re.sub(r"参考已分诊 #\d+", "参考历史分诊", e) for e in pred["evidence"]
+            ]
         text = f"#{r['id']} {r['title']}\n{r['kind']} · {r['module']} · {r['priority']} · {r['state']} · {names.get(r['owner'],'未分派')}"
         if has("为什么", "依据", "分类", "优先", "原因", "分析"):
             text += (
@@ -261,11 +296,11 @@ def lookup(question, rows, user, users, focus=None):
             else:
                 text += "\n暂无相似的已结案记录。"
         step = [
-            "负责人确认类型并分派",
-            "受派开发人员开始处理",
-            "开发完成清单并提交方案",
-            "测试或负责人核验后通过或退回",
-            "复发时由测试或负责人重开",
+            "平台管理者确认类型并分派",
+            "受派普通用户开始处理",
+            "受派用户完成清单并提交方案",
+            "平台管理者核验后通过或退回",
+            "复发时由平台管理者重开",
         ][STATES.index(r["state"])]
         return answer(text + "\n下一步：" + step + "。", refs, "工单详情", r["id"])
     # Distinguish operating instructions from live counts.
@@ -334,6 +369,22 @@ def lookup(question, rows, user, users, focus=None):
         )
     ):
         return answer(copy, label="使用指南 · " + title)
+    if not admin and has(
+        "总结",
+        "简报",
+        "本周",
+        "近7天",
+        "近 7 天",
+        "项目情况",
+        "进展",
+        "项目状态",
+        "概览",
+    ):
+        return answer(
+            f"你的可见工单共 {len(rows)} 条，其中 {sum(mine(r,user) for r in rows)} 条需你处理。近七天你新提交 {sum(r['author']==user['id'] and r['created']>=now()-7*CLOCK for r in rows)} 条。",
+            [r for r in rows if mine(r, user)],
+            "个人概览",
+        )
     summary = overview(rows)
     if has(
         "周报",
@@ -362,11 +413,11 @@ def lookup(question, rows, user, users, focus=None):
     if has("负载", "最忙", "工作量", "分工"):
         counts = Counter(r["owner"] for r in rows if not r["closed"])
         return answer(
-            "开发人员未关闭工单（含待验证）\n"
+            "普通用户受派的未关闭工单（含待验证）\n"
             + "\n".join(
                 f"{u['name']} · {counts[u['id']]} 条"
                 for u in users
-                if u["role"] == "开发"
+                if u["role"] == MEMBER
             )
             + f"\n未分派 · {counts[None]} 条"
         )
@@ -378,9 +429,20 @@ def lookup(question, rows, user, users, focus=None):
         labels.append(label)
         subset = [r for r in subset if fn(r)]
 
-    if has("我的", "我有", "我负责", "我需要", "我该", "我的任务"):
+    if has("我提交", "我创建", "我发起", "我报告", "我的反馈", "我的提交"):
+        narrow("我提交的", lambda r: r["author"] == user["id"])
+    elif has("分派给我", "指派给我", "我受派"):
+        narrow("我受派的", lambda r: r["owner"] == user["id"])
+    elif has("我的工单", "与我相关") and not admin:
+        narrow("与我相关", lambda r: True)
+    elif has("我的", "我有", "我负责", "我需要", "我该", "我的任务"):
         narrow("我的任务", lambda r: mine(r, user))
     for u in users:
+        if not admin and u["id"] != user["id"] and u["name"] in q:
+            return answer(
+                "不能查询其他成员的个人任务。请按你可见的工单编号提问。",
+                label="权限说明",
+            )
         if u["name"] in q:
             narrow(u["name"], lambda r: r["owner"] == u["id"])
     for key, values in [("state", STATES), ("kind", TYPES), ("module", BOOK)]:
@@ -444,7 +506,7 @@ def lookup(question, rows, user, users, focus=None):
         not in (
             "智能助手",
             "验证与重开",
-            "开发送验",
+            "受派处理",
             "分诊与分派",
             "优先级",
             "历史案例",
@@ -478,7 +540,7 @@ def lookup(question, rows, user, users, focus=None):
         if has("多少", "总数", "统计", "全部", "几个", "几条") and has(
             "issue", "工单", "项目", "问题", "记录"
         ):
-            labels.append("全部工单")
+            labels.append("全部工单" if admin else "本人可见工单")
         elif score:
             return answer(copy, label="使用指南 · " + title)
         elif has(
@@ -504,7 +566,7 @@ def lookup(question, rows, user, users, focus=None):
             "助手",
         ):
             return answer(
-                "当前平台支持创建和导入、自动分类、负责人分派、开发送验、人工验证、案例检索、风险检查与导出。暂未找到直接对应的操作说明。",
+                "当前平台支持创建和导入、自动分类、平台管理者分派、受派处理、人工验证、案例检索、风险检查与导出。暂未找到直接对应的操作说明。",
                 label="平台概况",
             )
         else:
@@ -536,7 +598,7 @@ def available():
     return MODEL.is_file() and find_spec("llama_cpp") is not None
 
 
-def generate(question, fact, previous=""):
+def generate(question, fact, previous="", role=MEMBER):
     global _model
     if not available():
         return "", "未安装本地模型，已使用项目检索。"
@@ -564,10 +626,11 @@ def generate(question, fact, previous=""):
         )
         payload = json.dumps(
             dict(
+                当前身份=role,
                 上次提问=previous[:160],
                 参考材料=fact["answer"][:1100],
                 相关工单=fact["refs"][:3],
-                平台背景="TraceKit 只在本机运行，支持报告人、开发、测试、负责人四种角色。新建、分诊、修复、验证、关闭由人操作。可按状态查看看板，项目日志仅负责人可查。AI 不能执行操作或读代码。",
+                平台背景="TraceKit 只在本机运行，仅有普通用户和平台管理者。普通用户仅能查看本人提交或受派的工单。仅管理者可分派、验证、导入、查发布风险和团队负载。新建、分诊、修复、验证、关闭由人操作。可按状态查看看板，项目日志仅平台管理者可查。AI 不能执行操作或读代码。",
                 当前提问=question[:500],
             ),
             ensure_ascii=False,

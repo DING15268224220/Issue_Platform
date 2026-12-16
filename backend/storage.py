@@ -2,7 +2,8 @@ import sqlite3
 import json
 import time
 from werkzeug.security import generate_password_hash
-from .engine import analyse, STATES
+from .roles import ADMIN, MEMBER
+from .engine import analyse, STATES, guide
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
@@ -26,11 +27,10 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE INDEX IF NOT EXISTS by_issue ON events(issue,id);
 """
 DEMO = [
-    ("lead", "林知远", "负责人"),
-    ("dev", "陈默", "开发"),
-    ("dev2", "许言", "开发"),
-    ("qa", "沈晴", "测试"),
-    ("user", "周宁", "报告人"),
+    ("admin", "丁沈昊", ADMIN),
+    ("yurong", "余容", MEMBER),
+    ("ligen", "李根", MEMBER),
+    ("jiangqichun", "蒋奇纯", MEMBER),
 ]
 
 
@@ -152,13 +152,13 @@ def seed(db, p, count):
                 + detail
                 + "。\n预期结果：操作成功且内容与配置一致。"
             )
-        i = insert(db, p, 5, title, body, stamp=t)
+        i = insert(db, p, 2 + j % 3, title, body, stamp=t)
         n = (
             [0, 0, 2, 1, 3, 0, 2, 1, 3, 2, 1, 0, 2, 1, 0, 2, 1, 3, 0, 1][j]
             if j < 20
             else 4
         )
-        owner = 2 + j % 2
+        owner = 2 + (j + 1 + (j // 3) % 2) % 3
         if not n:
             continue
         finish = min(base - 30, t + rng.randint(1200, 5 * 86400))
@@ -166,7 +166,7 @@ def seed(db, p, count):
             event(
                 db,
                 i,
-                [1, 1, owner, owner, 4][k],
+                [1, 1, owner, owner, 1][k],
                 STATES[k],
                 ["", "已分派", "", fix, "回归通过"][k],
                 t + (finish - t) * k // n,
@@ -174,7 +174,6 @@ def seed(db, p, count):
         kind, module = db.execute(
             "SELECT kind,module FROM issues WHERE id=?", (i,)
         ).fetchone()
-        from .engine import guide
 
         if kind == "待判断":
             kind = "缺陷"
@@ -200,6 +199,28 @@ def seed(db, p, count):
 def initialize(path, demo):
     db = connect(path)
     db.executescript(SCHEMA)
+    # Migrate installed team databases without touching accounts or issue ownership.
+    if (
+        not demo
+        and db.execute(
+            "SELECT 1 FROM users WHERE role IN ('负责人','报告人','测试','开发')"
+        ).fetchone()
+    ):
+        from pathlib import Path
+
+        backup = Path(str(path) + ".before-v3")
+        if not backup.exists():
+            target = sqlite3.connect(backup)
+            try:
+                db.backup(target)
+            finally:
+                target.close()
+        with db:
+            db.execute("UPDATE users SET role=? WHERE role='负责人'", (ADMIN,))
+            db.execute(
+                "UPDATE users SET role=? WHERE role IN ('报告人','测试','开发')",
+                (MEMBER,),
+            )
     with db:
         if not db.execute("SELECT 1 FROM projects").fetchone():
             if demo:

@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter
+from .roles import MEMBER
 
 RULES = {
     "缺陷": "bug error fail failed failure exception crash broken wrong incorrect 无响应 没有反应 不可用 报错 错误 失败 异常 无法 闪退 崩溃 不生效 丢失 重复提交 空白 失效 卡死 不一致 乱码 越权 500 403 401",
@@ -214,13 +215,13 @@ def guide(kind, module):
             "提供可验证的操作示例",
             "确认答复解决了问题",
         ],
-        "待判断": ["补充场景和期望行为", "由负责人确认问题类型"],
+        "待判断": ["补充场景和期望行为", "由平台管理者确认问题类型"],
     }
     return tasks[kind]
 
 
 def suggest(users, rows, module):
-    devs = [u for u in users if u["role"] == "开发"]
+    devs = [u for u in users if u["role"] == MEMBER]
 
     def metric(u):
         owned = [r for r in rows if r["owner"] == u["id"]]
