@@ -2,6 +2,7 @@ import sqlite3
 import json
 import time
 from werkzeug.security import generate_password_hash
+from . import outbox
 from .roles import ADMIN, MEMBER
 from .engine import analyse, STATES, guide
 
@@ -23,8 +24,18 @@ CREATE INDEX IF NOT EXISTS by_project ON issues(project,id);
 CREATE TABLE IF NOT EXISTS events(
  id INTEGER PRIMARY KEY, issue INTEGER NOT NULL REFERENCES issues(id),
  actor INTEGER NOT NULL REFERENCES users(id),action TEXT NOT NULL,
- note TEXT NOT NULL,created INTEGER NOT NULL);
+ note TEXT NOT NULL,created INTEGER NOT NULL,
+ version INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS by_issue ON events(issue,id);
+CREATE TABLE IF NOT EXISTS outbox(
+ id INTEGER PRIMARY KEY, aggregate TEXT NOT NULL, aggregate_id INTEGER NOT NULL,
+ version INTEGER NOT NULL DEFAULT 0, action TEXT NOT NULL,
+ payload TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending',
+ attempts INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+ sent INTEGER, error TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(status,id);
+CREATE TABLE IF NOT EXISTS consumed(
+ key TEXT PRIMARY KEY, created INTEGER NOT NULL);
 """
 DEMO = [
     ("admin", "丁沈昊", ADMIN),
@@ -45,14 +56,16 @@ def now():
     return int(time.time())
 
 
-def event(db, i, actor, action, note="", stamp=None):
-    db.execute(
-        "INSERT INTO events(issue,actor,action,note,created) VALUES(?,?,?,?,?)",
-        (i, actor, action, note, stamp or now()),
+def event(db, i, actor, action, note="", stamp=None, version=0):
+    """写一条活动记录。幂等键为 (工单, 版本, 动作)：同一次推进重试不会重复留痕。"""
+    cur = db.execute(
+        "INSERT OR IGNORE INTO events(issue,actor,action,note,created,version) VALUES(?,?,?,?,?,?)",
+        (i, actor, action, note, stamp or now(), version),
     )
+    return cur.rowcount == 1
 
 
-def insert(db, p, author, title, body, history=(), source=None, stamp=None):
+def insert(db, p, author, title, body, history=(), source=None, stamp=None, emit=True):
     rec = analyse(title, body, history)
     rec.pop("related")
     t = stamp or now()
@@ -74,7 +87,25 @@ def insert(db, p, author, title, body, history=(), source=None, stamp=None):
             t,
         ),
     ).lastrowid
-    event(db, i, author, "导入 Issue" if source else "创建 Issue", source or "", t)
+    event(db, i, author, "导入 Issue" if source else "创建 Issue", source or "", t, 1)
+    # 与工单写入同一事务投递一条 outbox 消息；seed 造历史数据时不发消息。
+    if emit:
+        outbox.record(
+            db,
+            "issue",
+            i,
+            1,
+            "created",
+            dict(
+                id=i,
+                project=p,
+                author=author,
+                kind=rec["kind"],
+                module=rec["module"],
+                priority=rec["priority"],
+                source=source,
+            ),
+        )
     return i
 
 
@@ -152,7 +183,7 @@ def seed(db, p, count):
                 + detail
                 + "。\n预期结果：操作成功且内容与配置一致。"
             )
-        i = insert(db, p, 2 + j % 3, title, body, stamp=t)
+        i = insert(db, p, 2 + j % 3, title, body, stamp=t, emit=False)
         n = (
             [0, 0, 2, 1, 3, 0, 2, 1, 3, 2, 1, 0, 2, 1, 0, 2, 1, 3, 0, 1][j]
             if j < 20
@@ -170,6 +201,7 @@ def seed(db, p, count):
                 STATES[k],
                 ["", "已分派", "", fix, "回归通过"][k],
                 t + (finish - t) * k // n,
+                k,
             )
         kind, module = db.execute(
             "SELECT kind,module FROM issues WHERE id=?", (i,)
@@ -196,9 +228,36 @@ def seed(db, p, count):
         )
 
 
+def migrate(db):
+    """把旧库升级到带幂等键的结构，可重复执行。
+
+    events 在 V3 及以前没有版本号，无法判断「同一动作是否重复」。这里补列并用自增 id
+    回填历史行，再建 (工单, 版本, 动作) 唯一索引，之后的重复写入会被直接忽略。
+    """
+    columns = {r["name"] for r in db.execute("PRAGMA table_info(events)")}
+    if "version" not in columns:
+        db.execute("ALTER TABLE events ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+        db.execute("UPDATE events SET version=id")
+    try:
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS events_idem ON events(issue,version,action)"
+        )
+    except sqlite3.IntegrityError:
+        # 极端情况下旧数据存在完全相同的活动行，保留最早一条后再建索引。
+        db.execute(
+            "DELETE FROM events WHERE id NOT IN ("
+            "SELECT MIN(id) FROM events GROUP BY issue,version,action)"
+        )
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS events_idem ON events(issue,version,action)"
+        )
+
+
 def initialize(path, demo):
     db = connect(path)
     db.executescript(SCHEMA)
+    with db:
+        migrate(db)
     # Migrate installed team databases without touching accounts or issue ownership.
     if (
         not demo

@@ -11,6 +11,7 @@ from werkzeug.security import check_password_hash
 from werkzeug.exceptions import HTTPException
 
 from . import assistant
+from . import outbox
 from .roles import ADMIN, MEMBER, ROLES, issue_scope
 from .storage import connect, initialize, insert, event, now, DEMO
 from .engine import TYPES, BOOK, STATES, PRIORITIES, analyse, guide, suggest, similar
@@ -170,13 +171,30 @@ def transition(row):
         abort(400, "未知操作")
     updates["updated"] = now()
     sql = ",".join(k + "=?" for k in updates)
+    new_version = row["version"] + 1
     cur = g.db.execute(
         f"UPDATE issues SET {sql},version=version+1 WHERE id=? AND version=?",
         (*updates.values(), row["id"], g.data.get("version")),
     )
     if cur.rowcount != 1:
         abort(409, "已有新的操作，请刷新工单后重试")
-    event(g.db, row["id"], uid, act, note)
+    event(g.db, row["id"], uid, act, note, version=new_version)
+    # 活动记录与待投递消息都和上面的更新处在同一事务：要么全成功，要么全回滚。
+    outbox.record(
+        g.db,
+        "issue",
+        row["id"],
+        new_version,
+        "transition",
+        dict(
+            id=row["id"],
+            project=row["project"],
+            action=act,
+            state=updates.get("state", row["state"]),
+            owner=updates.get("owner", row["owner"]),
+            actor=uid,
+        ),
+    )
 
 
 def create_app(path=None, demo=True):
@@ -310,6 +328,11 @@ def create_app(path=None, demo=True):
                         )
                     ]
                 )
+            if op == "outbox":
+                require_admin()
+                return jsonify(
+                    pending=outbox.pending(g.db, 50), stats=outbox.stats(g.db)
+                )
         elif op == "ask":
             question = string("question", 500)
             focus = g.data.get("focus")
@@ -373,6 +396,9 @@ def create_app(path=None, demo=True):
                     existing.add(src)
                     count += 1
             return jsonify(count=count, skipped=len(rows) - count)
+        elif op == "dispatch":
+            require_admin()
+            return jsonify(outbox.dispatch(g.db, outbox.default_handler, 50))
         elif op in ("issues", "preview"):
             title = string("title", 160)
             body = string("body", 10000, False)

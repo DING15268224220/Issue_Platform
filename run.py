@@ -2,11 +2,13 @@ import argparse
 import getpass
 import subprocess
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from werkzeug.security import generate_password_hash
 from waitress import serve
 from backend.app import create_app
+from backend.outbox import default_handler, dispatch
 from backend.storage import connect
 from backend.roles import ROLES
 
@@ -17,9 +19,24 @@ if __name__ == "__main__":
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--port", type=int, default=5090)
+    parser.add_argument("--dispatch", action="store_true")
     args = parser.parse_args()
     app = create_app(demo=not (args.team or args.add))
-    if args.add:
+    if args.dispatch:
+        # 独立 worker：与 Web 进程分离，可同时跑多个实例，重复消息由 consumed 表去重。
+        print("outbox worker", app.config["DATABASE"], flush=True)
+        worker = connect(app.config["DATABASE"])
+        try:
+            while True:
+                result = dispatch(worker, default_handler, 50)
+                if result["sent"] or result["failed"]:
+                    print(result, flush=True)
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            worker.close()
+    elif args.add:
         login, name, role = args.add
         if role not in ROLES or not all(0 < len(x.strip()) <= 40 for x in args.add):
             parser.error("请检查用户名、姓名，身份须为普通用户或平台管理者")
