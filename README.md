@@ -98,6 +98,19 @@ python run.py --team --open
 
 **版本升级**　V3 演示库使用 `data/demo-v3.db`。旧版 `data/demo.db` 原样保留，不混入新版演示。团队模式继续使用 `data/team.db`，检测到旧身份时先生成 `data/team.db.before-v3` 备份，再将原负责人映射到平台管理者，其他旧身份映射到普通用户。升级后应检查是否具备管理账号。请停止旧进程后再升级。
 
+## 可靠投递与接口幂等（V4 基础设施）
+
+写接口支持 `Idempotency-Key` 请求头：同一个键重复提交只执行一次，重试回放第一次的结果，响应头带 `Idempotent-Replay: 1`。适合网络超时后重发建单或状态推进请求，不会建出两张工单，版本号也不会多跳一步。键由 1–90 位字母、数字或 `. _ : ~ -` 组成，按用户和接口路径隔离；业务失败会撤销占位，改正后用同一个键仍可重试。
+
+每次业务变更都在同一事务内写入一条 outbox 消息。投递由独立 worker 完成，可与 Web 进程分别启动。
+
+```powershell
+python run.py --dispatch                     # 默认累计 5 次失败后转死信
+python run.py --dispatch --max-attempts 8
+```
+
+投递失败按 2/4/8/16/32/60 秒指数退避，不再下一轮立刻重打下游；累计到上限转入死信（dead）并保留错误信息。管理端 `GET /api/projects/<id>/outbox` 查看待投递、死信与统计，`POST /api/projects/<id>/dispatch` 立即投递一批，`POST /api/projects/<id>/requeue` 把死信重置为待投递。写请求仍需 `X-TraceKit: 1` 请求头与 JSON 请求体。
+
 ## 验证与目录
 
 [测试报告](测试报告.md)提供复现命令。`backend/` 含 API、规则引擎和 SQLite 存取，`frontend/` 含网页与本地图标，`tests/` 含接口、浏览器和样例评估，`docs/` 含演示截图与示例文件。图标使用 Lucide，许可见 [LUCIDE-LICENSE.txt](frontend/LUCIDE-LICENSE.txt)。

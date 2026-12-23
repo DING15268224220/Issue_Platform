@@ -31,11 +31,16 @@ CREATE TABLE IF NOT EXISTS outbox(
  id INTEGER PRIMARY KEY, aggregate TEXT NOT NULL, aggregate_id INTEGER NOT NULL,
  version INTEGER NOT NULL DEFAULT 0, action TEXT NOT NULL,
  payload TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending',
- attempts INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
- sent INTEGER, error TEXT DEFAULT '');
+ attempts INTEGER NOT NULL DEFAULT 0, visible_at INTEGER NOT NULL DEFAULT 0,
+ created INTEGER NOT NULL, sent INTEGER, error TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(status,id);
 CREATE TABLE IF NOT EXISTS consumed(
  key TEXT PRIMARY KEY, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS idempotency(
+ key TEXT PRIMARY KEY, actor INTEGER NOT NULL, path TEXT NOT NULL,
+ status INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL DEFAULT '',
+ created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idem_age ON idempotency(created);
 """
 DEMO = [
     ("admin", "丁沈昊", ADMIN),
@@ -229,11 +234,19 @@ def seed(db, p, count):
 
 
 def migrate(db):
-    """把旧库升级到带幂等键的结构，可重复执行。
+    """把旧库升级到带幂等键与可靠投递的结构，可重复执行。
 
     events 在 V3 及以前没有版本号，无法判断「同一动作是否重复」。这里补列并用自增 id
     回填历史行，再建 (工单, 版本, 动作) 唯一索引，之后的重复写入会被直接忽略。
+
+    outbox 的 visible_at 是重试退避的可见时间：老消息补 0，表示立即可投，不会因为升级
+    把积压消息卡住。
     """
+    columns = {r["name"] for r in db.execute("PRAGMA table_info(outbox)")}
+    if "visible_at" not in columns:
+        db.execute("ALTER TABLE outbox ADD COLUMN visible_at INTEGER NOT NULL DEFAULT 0")
+    db.execute("CREATE INDEX IF NOT EXISTS outbox_due ON outbox(status,visible_at,id)")
+
     columns = {r["name"] for r in db.execute("PRAGMA table_info(events)")}
     if "version" not in columns:
         db.execute("ALTER TABLE events ADD COLUMN version INTEGER NOT NULL DEFAULT 0")

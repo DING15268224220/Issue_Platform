@@ -7,6 +7,9 @@
 
 幂等键由 (aggregate, aggregate_id, version, action) 组成，和 events 表的幂等键口径一致：
 同一次状态推进即使重试，也只会有一条消息、一条活动记录。
+
+可靠投递：单条失败按尝试次数指数退避（2/4/8/16/32 秒）后再重试，不再下一轮立刻重打
+下游；累计失败到上限后转入 dead（死信），保留错误信息等人工排查，可通过 requeue 重置。
 """
 
 import json
@@ -15,13 +18,23 @@ import time
 
 log = logging.getLogger("tracekit.outbox")
 
+MAX_ATTEMPTS = 5
+BACKOFF = (2, 4, 8, 16, 32, 60)
+
+
+def backoff(attempts):
+    """第 n 次失败后的等待秒数，指数退避并封顶 60 秒。"""
+    if attempts <= 0:
+        return 0
+    return BACKOFF[min(attempts, len(BACKOFF)) - 1]
+
 
 def record(db, aggregate, key, version, action, payload=None):
     """在业务事务内写入一条待投递消息；与业务变更同提交、同回滚。"""
     cur = db.execute(
         """INSERT OR IGNORE INTO outbox(
-               aggregate,aggregate_id,version,action,payload,status,attempts,created)
-           VALUES(?,?,?,?,?,'pending',0,?)""",
+               aggregate,aggregate_id,version,action,payload,status,attempts,visible_at,created)
+           VALUES(?,?,?,?,?,'pending',0,0,?)""",
         (
             aggregate,
             key,
@@ -40,6 +53,7 @@ def key_of(row):
 
 
 def pending(db, limit=50):
+    """所有尚未投递的消息（含等待重试的），给运维界面看全貌。"""
     return [
         dict(r)
         for r in db.execute(
@@ -48,9 +62,32 @@ def pending(db, limit=50):
     ]
 
 
+def due(db, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
+    """本轮真正该投的消息：未超次数且已过退避时间。"""
+    now = int(now if now is not None else time.time())
+    return [
+        dict(r)
+        for r in db.execute(
+            "SELECT * FROM outbox WHERE status='pending' AND attempts<? AND visible_at<=? "
+            "ORDER BY id LIMIT ?",
+            (max_attempts, now, limit),
+        )
+    ]
+
+
+def dead(db, limit=50):
+    """进入死信的消息，供人工排查与重入队。"""
+    return [
+        dict(r)
+        for r in db.execute(
+            "SELECT * FROM outbox WHERE status='dead' ORDER BY id DESC LIMIT ?", (limit,)
+        )
+    ]
+
+
 def stats(db):
     rows = db.execute("SELECT status,COUNT(*) AS n FROM outbox GROUP BY status").fetchall()
-    out = {"pending": 0, "sent": 0}
+    out = {"pending": 0, "sent": 0, "dead": 0}
     for r in rows:
         out[r["status"]] = r["n"]
     return out
@@ -61,19 +98,17 @@ def default_handler(row):
     log.info("consume %s", key_of(row))
 
 
-def dispatch(db, handler=None, limit=50):
-    """按 id 顺序投递待发送消息，返回本次投递统计。
+def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
+    """按 id 顺序投递到期的待发送消息，返回本次投递统计。
 
-    - handler 抛异常：保留 pending，累计 attempts 并记录 error，下一轮重试；
+    - handler 抛异常：累计 attempts，按 backoff 推迟 visible_at，下一轮退避后再试；
+    - 累计 attempts 达到 max_attempts：转 dead（死信），不再自动重试；
     - 同一个 key 已经消费过：跳过 handler，仍标记 sent，保证「至少一次」下结果正确。
     """
     handler = handler or default_handler
-    sent = skipped = failed = 0
-    rows = db.execute(
-        "SELECT * FROM outbox WHERE status='pending' ORDER BY id LIMIT ?", (limit,)
-    ).fetchall()
-    for raw in rows:
-        row = dict(raw)
+    now = int(now if now is not None else time.time())
+    sent = skipped = failed = dead_count = 0
+    for row in due(db, limit, max_attempts, now):
         key = key_of(row)
         try:
             if db.execute("SELECT 1 FROM consumed WHERE key=?", (key,)).fetchone():
@@ -82,12 +117,12 @@ def dispatch(db, handler=None, limit=50):
                 handler(row)
                 db.execute(
                     "INSERT OR IGNORE INTO consumed(key,created) VALUES(?,?)",
-                    (key, int(time.time())),
+                    (key, now),
                 )
                 sent += 1
             db.execute(
-                "UPDATE outbox SET status='sent',sent=?,error='' WHERE id=?",
-                (int(time.time()), row["id"]),
+                "UPDATE outbox SET status='sent',sent=?,error='',visible_at=0 WHERE id=?",
+                (now, row["id"]),
             )
             db.commit()
         except Exception as exc:  # 单条失败不阻塞整批，交给下一轮重试
@@ -95,10 +130,36 @@ def dispatch(db, handler=None, limit=50):
                 db.rollback()
             except Exception:
                 pass
-            db.execute(
-                "UPDATE outbox SET attempts=attempts+1,error=? WHERE id=?",
-                (str(exc)[:300], row["id"]),
-            )
+            tries = row["attempts"] + 1
+            if tries >= max_attempts:
+                db.execute(
+                    "UPDATE outbox SET status='dead',attempts=?,error=?,visible_at=0 WHERE id=?",
+                    (tries, str(exc)[:300], row["id"]),
+                )
+                dead_count += 1
+                log.warning("outbox %s -> dead after %s tries", row["id"], tries)
+            else:
+                db.execute(
+                    "UPDATE outbox SET attempts=?,error=?,visible_at=? WHERE id=?",
+                    (
+                        tries,
+                        str(exc)[:300],
+                        now + backoff(tries),
+                        row["id"],
+                    ),
+                )
+                failed += 1
             db.commit()
-            failed += 1
-    return dict(sent=sent, skipped=skipped, failed=failed)
+    return dict(sent=sent, skipped=skipped, failed=failed, dead=dead_count)
+
+
+def requeue(db, ids=None):
+    """把死信重新放回待投递：重置次数与错误、立刻可见，投递给下一轮 worker。"""
+    sql = "UPDATE outbox SET status='pending',attempts=0,error='',visible_at=0 WHERE status='dead'"
+    params = ()
+    if ids:
+        sql += " AND id IN (%s)" % ",".join("?" * len(ids))
+        params = tuple(ids)
+    cur = db.execute(sql, params)
+    db.commit()
+    return cur.rowcount

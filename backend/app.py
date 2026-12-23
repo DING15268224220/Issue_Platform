@@ -3,6 +3,7 @@ import os
 import re
 import secrets
 import sqlite3
+from functools import wraps
 from pathlib import Path
 
 import requests
@@ -11,6 +12,7 @@ from werkzeug.security import check_password_hash
 from werkzeug.exceptions import HTTPException
 
 from . import assistant
+from . import idempotency
 from . import outbox
 from .roles import ADMIN, MEMBER, ROLES, issue_scope
 from .storage import connect, initialize, insert, event, now, DEMO
@@ -253,6 +255,60 @@ def create_app(path=None, demo=True):
         if "db" in g:
             g.db.close()
 
+    def once():
+        """处理 Idempotency-Key：首请求占位并继续，重复请求回放已完成的结果。
+
+        返回响应表示「这次不用再执行业务」，返回 None 表示「首次请求，照常处理」。
+        """
+        value = request.headers.get("Idempotency-Key")
+        if request.method != "POST" or not value or not g.get("user"):
+            return None
+        try:
+            key = idempotency.key_of(g.user["id"], request.path, value)
+            cached = idempotency.begin(g.db, key, g.user["id"], request.path)
+        except ValueError as exc:
+            abort(400, str(exc))
+        except idempotency.InFlight:
+            abort(409, "相同请求正在处理中，请稍后重试")
+        if cached is None:
+            g.idem = key
+            return None
+        res = app.response_class(
+            json.dumps(cached["body"], ensure_ascii=False),
+            status=cached["status"],
+            mimetype="application/json",
+        )
+        res.headers["Idempotent-Replay"] = "1"
+        return res
+
+    def idempotent(view):
+        """给写接口加幂等：成功了才存结果，失败要撤销占位，别把错误也缓存下来。"""
+
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            replay = once()
+            if replay is not None:
+                return replay
+            try:
+                res = app.make_response(view(*args, **kwargs))
+            except BaseException:
+                key = g.pop("idem", None)
+                if key:
+                    idempotency.drop(g.db, key)
+                raise
+            key = g.pop("idem", None)
+            if key:
+                if 200 <= res.status_code < 300:
+                    idempotency.finish(
+                        g.db, key, res.status_code, res.get_json(silent=True) or {}
+                    )
+                    res.headers["Idempotent-Key"] = "1"
+                else:
+                    idempotency.drop(g.db, key)
+            return res
+
+        return wrapper
+
     @app.get("/")
     def index():
         return app.send_static_file("index.html")
@@ -331,7 +387,9 @@ def create_app(path=None, demo=True):
             if op == "outbox":
                 require_admin()
                 return jsonify(
-                    pending=outbox.pending(g.db, 50), stats=outbox.stats(g.db)
+                    pending=outbox.pending(g.db, 50),
+                    dead=outbox.dead(g.db, 50),
+                    stats=outbox.stats(g.db),
                 )
         elif op == "ask":
             question = string("question", 500)
@@ -399,18 +457,38 @@ def create_app(path=None, demo=True):
         elif op == "dispatch":
             require_admin()
             return jsonify(outbox.dispatch(g.db, outbox.default_handler, 50))
-        elif op in ("issues", "preview"):
-            title = string("title", 160)
-            body = string("body", 10000, False)
-            prior = history(p)
-            if op == "preview":
-                return jsonify(analyse(title, body, prior))
-            with g.db:
-                i = insert(g.db, p, g.user["id"], title, body, prior)
-            return jsonify(id=i), 201
+        elif op == "requeue":
+            require_admin()
+            ids = g.data.get("ids")
+            if ids is not None and (
+                not isinstance(ids, list) or any(type(x) != int for x in ids)
+            ):
+                abort(400, "ids 须为整数数组")
+            return jsonify(requeued=outbox.requeue(g.db, ids or None))
+        elif op == "issues":
+            return create_issue(p)
+        elif op == "preview":
+            return jsonify(
+                analyse(
+                    string("title", 160),
+                    string("body", 10000, False),
+                    history(p),
+                )
+            )
         abort(404)
 
+    @idempotent
+    def create_issue(p):
+        """建单：同一个 Idempotency-Key 重试只会建出一张工单、一条消息。"""
+        title = string("title", 160)
+        body = string("body", 10000, False)
+        prior = history(p)
+        with g.db:
+            i = insert(g.db, p, g.user["id"], title, body, prior)
+        return jsonify(id=i), 201
+
     @app.route("/api/issues/<int:i>", methods=["GET", "POST"])
+    @idempotent
     def item(i):
         row = issue(i)
         if request.method == "POST":

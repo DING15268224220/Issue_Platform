@@ -20,6 +20,7 @@ if __name__ == "__main__":
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--port", type=int, default=5090)
     parser.add_argument("--dispatch", action="store_true")
+    parser.add_argument("--max-attempts", type=int, default=5)
     args = parser.parse_args()
     app = create_app(demo=not (args.team or args.add))
     if args.dispatch:
@@ -28,8 +29,10 @@ if __name__ == "__main__":
         worker = connect(app.config["DATABASE"])
         try:
             while True:
-                result = dispatch(worker, default_handler, 50)
-                if result["sent"] or result["failed"]:
+                result = dispatch(
+                    worker, default_handler, 50, max_attempts=args.max_attempts
+                )
+                if result["sent"] or result["failed"] or result["dead"]:
                     print(result, flush=True)
                 time.sleep(1)
         except KeyboardInterrupt:
