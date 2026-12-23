@@ -68,7 +68,9 @@ def test_dispatch_sends_once(app):
     assert first["sent"] >= 2 and first["failed"] == 0
     assert pending(db, 500) == []
     # 已投递的消息不会再被取出
-    assert dispatch(db, lambda row: None, 500) == dict(sent=0, skipped=0, failed=0)
+    assert dispatch(db, lambda row: None, 500) == dict(
+        sent=0, skipped=0, failed=0, dead=0
+    )
     db.close()
 
 
