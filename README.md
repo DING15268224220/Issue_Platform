@@ -111,6 +111,31 @@ python run.py --dispatch --max-attempts 8
 
 投递失败按 2/4/8/16/32/60 秒指数退避，不再下一轮立刻重打下游；累计到上限转入死信（dead）并保留错误信息。管理端 `GET /api/projects/<id>/outbox` 查看待投递、死信与统计，`POST /api/projects/<id>/dispatch` 立即投递一批，`POST /api/projects/<id>/requeue` 把死信重置为待投递。写请求仍需 `X-TraceKit: 1` 请求头与 JSON 请求体。
 
+## 分布式部署（网关 + 多实例 + Worker）
+
+同一份代码有两种跑法：上面的单进程模式保持不变，也可以拆成三个角色，共用同一个 SQLite 文件（WAL 模式）。
+
+| 角色 | 启动命令 | 职责 |
+| --- | --- | --- |
+| 网关 | `python run.py --gateway --upstream http://127.0.0.1:5081,http://127.0.0.1:5082 --port 5080` | cookie 会话、静态页面、身份签名、轮询转发、健康聚合 |
+| Issue 实例 | `python run.py --issue --port 5081` | 无状态业务处理，只认网关注入的签名身份头 |
+| Worker | `python run.py --dispatch` | 独立进程投递 outbox 消息，可多开 |
+
+一条命令起全套，浏览器访问 http://127.0.0.1:5080：
+
+```powershell
+python run_cluster.py             # 网关 5080 + 实例 5081/5082 + 一个 worker
+python run_cluster.py --issues 3  # 再扩一个实例
+```
+
+三个设计取舍值得说明：
+
+- **实例无状态**　会话只存在网关签名的 cookie 里，实例凭 `X-TraceKit-Actor` 与 HMAC-SHA256 签名识别用户。签名绑定请求路径、60 秒过期，所以绕过网关直连 5081/5082 一律 401，拿 A 接口的签名去打 B 接口也无效。实例重启或增减不影响任何人登录。
+- **共用一个库**　`journal_mode=WAL` 加 `busy_timeout=5000`，多实例可并发读写；工单版本号乐观锁与 `Idempotency-Key` 都落在库层面，跨实例不会重复建单。
+- **可观测与降级**　网关生成 `X-Request-Id` 贯穿日志与错误响应，`X-Served-By` 标出实际处理请求的实例，`/healthz` 汇总各实例状态。某个实例不可用时网关自动换下一个；全部不可用才返回 502，健康检查返回 503。
+
+密钥首次运行生成在 `data/session.key` 与 `data/service.key`，可用 `TRACEKIT_SECRET`、`TRACEKIT_SERVICE_SECRET` 覆盖；`TRACEKIT_ISSUES` 可直接给出实例列表，省掉 `--upstream`。
+
 ## 验证与目录
 
 [测试报告](测试报告.md)提供复现命令。`backend/` 含 API、规则引擎和 SQLite 存取，`frontend/` 含网页与本地图标，`tests/` 含接口、浏览器和样例评估，`docs/` 含演示截图与示例文件。图标使用 Lucide，许可见 [LUCIDE-LICENSE.txt](frontend/LUCIDE-LICENSE.txt)。

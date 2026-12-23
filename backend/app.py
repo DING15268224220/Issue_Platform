@@ -12,6 +12,8 @@ from werkzeug.security import check_password_hash
 from werkzeug.exceptions import HTTPException
 
 from . import assistant
+from . import config
+from . import handoff
 from . import idempotency
 from . import outbox
 from .roles import ADMIN, MEMBER, ROLES, issue_scope
@@ -199,7 +201,12 @@ def transition(row):
     )
 
 
-def create_app(path=None, demo=True):
+def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"):
+    """创建 Issue 服务。
+
+    service=True 时进入集群模式：不读 cookie，只认网关签好的身份头（见 handoff），
+    因此可以起多个实例共用同一个数据库；登录与退出由网关负责。
+    """
     if path is None:
         (ROOT / "data").mkdir(exist_ok=True)
         path = ROOT / "data" / ("demo-v3.db" if demo else "team.db")
@@ -208,15 +215,21 @@ def create_app(path=None, demo=True):
         __name__, static_folder=str(ROOT / "frontend"), static_url_path="/assets"
     )
     app.config.update(
-        SECRET_KEY=secrets.token_bytes(32),
+        SECRET_KEY=secret or secrets.token_bytes(32),
         SESSION_COOKIE_SAMESITE="Strict",
         MAX_CONTENT_LENGTH=150000,
         DATABASE=path,
+        SERVICE=service,
+        NAME=name,
+        INTERNAL=config.internal_key(path),
     )
 
     @app.errorhandler(HTTPException)
     def error(e):
-        return jsonify(error=e.description), e.code
+        body = dict(error=e.description)
+        if g.get("trace"):
+            body["trace"] = g.trace
+        return jsonify(body), e.code
 
     @app.errorhandler(sqlite3.OperationalError)
     def busy(e):
@@ -228,12 +241,35 @@ def create_app(path=None, demo=True):
         if not request.path.startswith("/api/"):
             return
         g.db = connect(path)
+        g.trace = request.headers.get("X-Request-Id", "")
         if request.method == "POST":
             if request.headers.get("X-TraceKit") != "1" or not request.is_json:
                 abort(400, "请求格式有误")
             g.data = request.get_json()
             if not isinstance(g.data, dict):
                 abort(400, "需要 JSON 对象")
+        if service:
+            # 集群模式：身份只来自网关注入的签名头，实例本身不持有会话。
+            if request.path in ("/api/login", "/api/logout"):
+                abort(405, "登录与退出由网关处理")
+            g.user = None
+            actor = handoff.decode(
+                app.config["INTERNAL"],
+                request.headers.get(handoff.ACTOR, ""),
+                request.headers.get(handoff.SIGN, ""),
+                request.path,
+            )
+            if request.headers.get(handoff.ACTOR) and not actor:
+                abort(401, "请求签名无效，请检查网关与实例的密钥是否一致")
+            if actor:
+                g.user = g.db.execute(
+                    "SELECT id,name,role FROM users WHERE id=?", (actor["id"],)
+                ).fetchone()
+                if not g.user or g.user["role"] != actor["role"]:
+                    abort(401, "请先登录")
+            if not g.user and request.path != "/api/session":
+                abort(401, "请先登录")
+            return
         g.user = g.db.execute(
             "SELECT id,name,role FROM users WHERE id=?", (session.get("id"),)
         ).fetchone()
@@ -248,7 +284,30 @@ def create_app(path=None, demo=True):
         res.headers["X-Content-Type-Options"] = "nosniff"
         if request.path.startswith("/api/"):
             res.headers["Cache-Control"] = "no-store"
+        if g.get("trace"):
+            res.headers["X-Request-Id"] = g.trace
+        if service:
+            res.headers["X-Served-By"] = app.config["NAME"]
         return res
+
+    @app.get("/healthz")
+    def health():
+        """实例自检：数据库可读、outbox 积压与死信数，供网关判断是否可转发。"""
+        probe = connect(path)
+        try:
+            total = probe.execute("SELECT COUNT(*) AS n FROM issues").fetchone()["n"]
+            box = outbox.stats(probe)
+            probe.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+        finally:
+            probe.close()
+        return jsonify(
+            ok=True,
+            service="issue",
+            name=app.config["NAME"],
+            issues=total,
+            outbox=box,
+            database=str(path),
+        )
 
     @app.teardown_request
     def cleanup(exc):

@@ -51,9 +51,20 @@ DEMO = [
 
 
 def connect(path):
+    """打开连接并启用 WAL：多实例可同时读，写操作互斥但不会把读者一起卡住。
+
+    WAL 是持久设置，第一次打开即写进数据库；busy_timeout 让并发写在锁等待上重试而不是
+    立刻抛「database is locked」，这正是单 SQLite 文件支撑多进程的关键前提。
+    """
     db = sqlite3.connect(path, timeout=5)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA busy_timeout=5000")
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+    except sqlite3.OperationalError:  # 只读介质或网络盘退化为默认日志模式
+        pass
     return db
 
 
