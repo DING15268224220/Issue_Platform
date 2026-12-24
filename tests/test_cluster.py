@@ -85,6 +85,12 @@ def test_gateway_login_then_proxy(cluster):
     client = cluster["gateway"].test_client()
     anonymous = client.get("/api/session")
     assert anonymous.status_code == 200 and anonymous.json["user"] is None
+    for name, password in (("a" * 41, "trace123"), ("yurong", "x" * 129), ("yurong", "  ")):
+        response = client.post("/api/login", headers={"X-TraceKit": "1"},
+                               json={"login": name, "password": password})
+        assert response.status_code == 400
+    assert client.post("/api/login", headers={"X-TraceKit": "1"},
+                       json={"login": "yurong", "password": "x" * 128}).status_code == 401
     login(client)
     session = client.get("/api/session").json
     assert session["user"]["name"] == "余容" and session["projects"]

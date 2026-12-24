@@ -89,6 +89,8 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
         name_in, password = data.get("login"), data.get("password")
         if not isinstance(name_in, str) or not 0 < len(name_in.strip()) <= 40:
             abort(400, "账号格式有误")
+        if not isinstance(password, str) or not 0 < len(password.strip()) <= 128:
+            abort(400, "密码格式有误")
         name_in = name_in.strip()
         db = connect(app.config["DATABASE"])
         try:
@@ -98,7 +100,6 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
         if (
             not row
             or row["role"] not in ROLES
-            or not isinstance(password, str)
             or not check_password_hash(row["password"], password.strip())
         ):
             abort(401, "账号或密码错误")
