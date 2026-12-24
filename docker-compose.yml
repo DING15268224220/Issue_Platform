@@ -1,0 +1,50 @@
+# 本地最小分布式形态：1 个网关 + 2 个 Issue 实例 + 1 个 outbox worker，共用挂载的 SQLite 文件。
+# 与 run_cluster.py 对应的进程角色一致，方便课程演示“网关拆分、实例无状态、消息独立投递”。
+services:
+  gateway:
+    build: .
+    command: python run.py --gateway --upstream http://issue-1:5081,http://issue-2:5082 --port 5090
+    ports:
+      - "5090:5090"
+    volumes:
+      - ./data:/app/data
+    environment:
+      TRACEKIT_DATABASE: /app/data/demo-v3.db
+      TRACEKIT_ISSUES: http://issue-1:5081,http://issue-2:5082
+    depends_on:
+      - issue-1
+      - issue-2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5090/healthz', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  issue-1:
+    build: .
+    command: python run.py --issue --port 5081
+    volumes:
+      - ./data:/app/data
+    environment:
+      TRACEKIT_DATABASE: /app/data/demo-v3.db
+    expose:
+      - "5081"
+
+  issue-2:
+    build: .
+    command: python run.py --issue --port 5082
+    volumes:
+      - ./data:/app/data
+    environment:
+      TRACEKIT_DATABASE: /app/data/demo-v3.db
+    expose:
+      - "5082"
+
+  worker:
+    build: .
+    command: python run.py --dispatch
+    volumes:
+      - ./data:/app/data
+    environment:
+      TRACEKIT_DATABASE: /app/data/demo-v3.db
+    restart: on-failure

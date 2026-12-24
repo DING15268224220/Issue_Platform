@@ -134,7 +134,23 @@ python run_cluster.py --issues 3  # 再扩一个实例
 - **共用一个库**　`journal_mode=WAL` 加 `busy_timeout=5000`，多实例可并发读写；工单版本号乐观锁与 `Idempotency-Key` 都落在库层面，跨实例不会重复建单。
 - **可观测与降级**　网关生成 `X-Request-Id` 贯穿日志与错误响应，`X-Served-By` 标出实际处理请求的实例，`/healthz` 汇总各实例状态。某个实例不可用时网关自动换下一个；全部不可用才返回 502，健康检查返回 503。
 
-密钥首次运行生成在 `data/session.key` 与 `data/service.key`，可用 `TRACEKIT_SECRET`、`TRACEKIT_SERVICE_SECRET` 覆盖；`TRACEKIT_ISSUES` 可直接给出实例列表，省掉 `--upstream`。
+密钥首次运行生成在 `data/session.key` 与 `data/service.key`，可用 `TRACEKIT_SECRET`、`TRACEKIT_SERVICE_SECRET` 覆盖；`TRACEKIT_ISSUES` 可直接给出实例列表，省掉 `--upstream`。数据库路径可用 `TRACEKIT_DATABASE` 覆盖，默认仍为 `data/demo-v3.db`（演示）或 `data/team.db`（团队）。
+
+### 容器化一键启动（可选）
+
+仓库根目录提供 `Dockerfile` 与 `docker-compose.yml`，对应上面的网关、两个 Issue 实例和一个 outbox worker。装好 Docker Desktop 后在项目根目录执行：
+
+```powershell
+docker compose up --build
+```
+
+浏览器访问 `http://127.0.0.1:5090`；停止并清理容器：
+
+```powershell
+docker compose down
+```
+
+数据库与密钥落在挂载的 `./data` 目录，容器重建后不丢失。未安装 Docker 时仍可使用前面的 `python run_cluster.py` 本地分布式启动方式。
 
 ## 验证与目录
 

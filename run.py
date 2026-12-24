@@ -1,5 +1,6 @@
 import argparse
 import getpass
+import os
 import subprocess
 import threading
 import time
@@ -20,9 +21,15 @@ ROOT = Path(__file__).resolve().parent
 
 
 def database(path, demo):
-    """没显式指定时沿用 V3 的库位置，老用户升级后数据不搬家。"""
+    """没显式指定时沿用 V3 的库位置，老用户升级后数据不搬家。
+
+    容器或编排部署时可用 TRACEKIT_DATABASE 环境变量覆盖库路径，避免把库写进镜像层。
+    """
     if path:
         return str(Path(path))
+    env_path = os.environ.get("TRACEKIT_DATABASE", "").strip()
+    if env_path:
+        return str(Path(env_path))
     (ROOT / "data").mkdir(exist_ok=True)
     return str(ROOT / "data" / ("demo-v3.db" if demo else "team.db"))
 

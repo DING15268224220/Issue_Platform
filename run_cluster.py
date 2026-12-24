@@ -9,6 +9,7 @@
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -31,7 +32,9 @@ def main():
     parser.add_argument("--issues", type=int, default=2, help="Issue 实例数量")
     parser.add_argument(
         "--database",
-        default=str(ROOT / "data" / "demo-v3.db"),
+        default=os.environ.get(
+            "TRACEKIT_DATABASE", str(ROOT / "data" / "demo-v3.db")
+        ),
         help="三个角色共用的数据库文件",
     )
     parser.add_argument("--open", action="store_true")
