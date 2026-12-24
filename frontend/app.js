@@ -92,10 +92,10 @@ const avatar = (id) =>
 const person = (id) =>
   `<span class="person">${avatar(id)}${esc(username(id))}</span>`;
 const kind = (k) =>
-  `<span class="kind k${info.types.indexOf(k)}">${icon(kindIcons[info.types.indexOf(k)], 15)}${k}</span>`;
+  `<span class="kind k${info.types.indexOf(k)}">${icon(kindIcons[info.types.indexOf(k)], 15)}${esc(k)}</span>`;
 const statusTag = (s) =>
-  `<span class="status s${info.states.indexOf(s)}"><i></i>${s}</span>`;
-const pri = (p) => `<b class="priority ${p}"><em>▂▄▆</em>${p}</b>`;
+  `<span class="status s${info.states.indexOf(s)}"><i></i>${esc(s)}</span>`;
+const pri = (p) => `<b class="priority ${esc(p)}"><em>▂▄▆</em>${esc(p)}</b>`;
 let info,
   me,
   project,
@@ -117,6 +117,7 @@ function toast(s) {
   clearTimeout(timer);
   timer = setTimeout(() => notice.classList.remove("on"), 3400);
 }
+let booting = null;
 async function api(path, data) {
   const res = await fetch(
     path,
@@ -128,12 +129,23 @@ async function api(path, data) {
         }
       : {},
   );
-  const v = await res.json();
+  const text = await res.text();
+  let v = null;
+  try {
+    v = text ? JSON.parse(text) : {};
+  } catch {
+    v = { error: `服务返回了非 JSON 响应（HTTP ${res.status}），请稍后重试` };
+  }
   if (!res.ok) {
     if (res.status === 401 && me) {
       modal.close();
       me = null;
-      await boot();
+      if (!booting) {
+        booting = boot().finally(() => {
+          booting = null;
+        });
+      }
+      await booting;
     }
     throw Error(v.error || "请求失败");
   }
@@ -153,7 +165,7 @@ function login(role = "普通用户") {
  ${
    info.demo.length
      ? `<div class="sep">演示账号 · 点击直接进入</div>
- <div class="demoAccounts">${info.demo.map(([u, n, r], i) => `<button data-demo="${u}" class="${i ? "" : "administrator"}" title="${r} · ${u}"><span class="avatar a${i + 1}">${n[0]}</span><span>${n}<small>${r}</small></span>${i ? "" : icon("ShieldCheck")}</button>`).join("")}</div>`
+ <div class="demoAccounts">${info.demo.map(([u, n, r], i) => `<button data-demo="${esc(u)}" class="${i ? "" : "administrator"}" title="${esc(r)} · ${esc(u)}"><span class="avatar a${i + 1}">${esc(n[0])}</span><span>${esc(n)}<small>${esc(r)}</small></span>${i ? "" : icon("ShieldCheck")}</button>`).join("")}</div>`
      : ""
  }
  </div></article></main>`;
@@ -267,7 +279,7 @@ function metrics() {
     .map(([label, ic, fn, f, c], i) => {
       const subset = rows.filter(fn),
         vals = series(subset, i == 3 ? "closed" : "created", period);
-      return `<button class="card metric" data-filter='${JSON.stringify(f)}' title="近 ${period} 天按${i === 3 ? "关闭" : "创建"}日期统计当前集合"><span><i style="--c:${colors[c]}">${icon(ic, 17)}</i>${label}</span><strong>${subset.length}</strong><svg class="spark" viewBox="0 0 100 38" preserveAspectRatio="none">${curve(vals, 100, 32, Math.max(1, ...vals), i, colors[c], 3)}</svg></button>`;
+      return `<button class="card metric" data-filter='${esc(JSON.stringify(f))}' title="近 ${period} 天按${i === 3 ? "关闭" : "创建"}日期统计当前集合"><span><i style="--c:${colors[c]}">${icon(ic, 17)}</i>${label}</span><strong>${subset.length}</strong><svg class="spark" viewBox="0 0 100 38" preserveAspectRatio="none">${curve(vals, 100, 32, Math.max(1, ...vals), i, colors[c], 3)}</svg></button>`;
     })
     .join("")}</div>`;
 }
@@ -367,7 +379,7 @@ function table(data, queue = false) {
   if (!data.length)
     return empty(queue ? "已经完成全部分诊" : "暂无符合条件的 Issue");
   return `<div class="scroll"><table><thead><tr>${["编号", "标题", "类型", "优先级", "模块", queue ? "提交人" : "状态", queue ? "创建时间" : "处理人", ""].map((t) => `<th>${t}</th>`).join("")}</tr></thead>
- <tbody>${data.map((r) => `<tr data-id="${r.id}"><td>#${r.id}</td><td><button class="rowtitle" data-id="${r.id}">${esc(r.title)}</button></td><td>${kind(r.kind)}</td><td>${pri(r.priority)}</td><td>${r.module}</td><td>${queue ? person(r.author) : statusTag(r.state)}</td><td title="${fmt(r.created, true)}">${queue ? age(r.created) : person(r.owner)}</td><td>${icon("ChevronRight", 15)}</td></tr>`).join("")}</tbody></table></div>`;
+ <tbody>${data.map((r) => `<tr data-id="${r.id}"><td>#${r.id}</td><td><button class="rowtitle" data-id="${r.id}">${esc(r.title)}</button></td><td>${kind(r.kind)}</td><td>${pri(r.priority)}</td><td>${esc(r.module)}</td><td>${queue ? person(r.author) : statusTag(r.state)}</td><td title="${fmt(r.created, true)}">${queue ? age(r.created) : person(r.owner)}</td><td>${icon("ChevronRight", 15)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function listing() {
@@ -418,7 +430,7 @@ function feed(items, all = false) {
   return items
     .map(
       (e) =>
-        `<div class="event">${avatar(e.actor)}<div><strong>${esc(username(e.actor))}</strong>　${e.action} <small>${fmt(e.created, true)}</small>${all ? `<button class="link" data-id="${e.issue}">#${e.issue} ${esc(e.title)}</button>` : ""}<p>${esc(e.note)}</p></div></div>`,
+        `<div class="event">${avatar(e.actor)}<div><strong>${esc(username(e.actor))}</strong>　${esc(e.action)} <small>${fmt(e.created, true)}</small>${all ? `<button class="link" data-id="${e.issue}">#${e.issue} ${esc(e.title)}</button>` : ""}<p>${esc(e.note)}</p></div></div>`,
     )
     .join("");
 }
@@ -440,15 +452,13 @@ function related(p, links) {
     : "";
 }
 function evidence(p) {
-  return `<div class="analysis"><div class="flex">${icon("Sparkles")} <b>自动分类</b> <small>证据强度 · ${p.strength}</small></div>
+  return `<div class="analysis"><div class="flex">${icon("Sparkles")} <b>自动分类</b> <small>证据强度 · ${esc(p.strength)}</small></div>
  <div class="flex">${kind(p.kind)} ${pri(p.priority)} ${p.module}</div>
  <p>${esc(p.evidence.join("　") || "未命中分类规则，请人工确认。")}</p>
  <p>优先级依据 · ${esc(p.risk.join("、") || "类型默认值")}</p>
  <details><summary>查看分类得分</summary>${Object.entries(p.scores)
-   .map(([k, v]) => k + " " + v)
-   .join(
-     "　",
-   )}<p>标题每词 3 分，特定意图前缀加 1 分，正文新词每词 1 分（每类最多 3 分），已分诊相似案例可加 2 分。并列最高时交由人工判断。</p></details>
+   .map(([k, v]) => esc(k + " " + v))
+   .join("　")}<p>标题每词 3 分，特定意图前缀加 1 分，正文新词每词 1 分（每类最多 3 分），已分诊相似案例可加 2 分。并列最高时交由人工判断。</p></details>
  ${["缺陷", "性能", "待判断"].includes(p.kind) ? `<p>复现信息 ${4 - p.missing.length}/4　${p.missing.length ? "建议补充：" + p.missing.join("、") : "已填写完整"}</p>` : ""}</div>`;
 }
 function create() {
@@ -509,11 +519,12 @@ function detail(r, keep = false) {
   const draft = keep ? $("#progress textarea")?.value : "";
   const comment = keep ? $("#comment input")?.value : "";
   current = r;
+  const safeSource = /^https?:\/\//i.test(r.source || "") ? r.source : "";
   show(
     `Issue #${r.id}　${statusTag(r.state)}`,
-    `<h1>${esc(r.title)}</h1><div class="flex meta">${person(r.author)} ${fmt(r.created, true)} ${r.source ? `<a href="${esc(r.source)}" target="_blank" rel="noreferrer">GitHub ↗</a>` : ""}<div class="spacer"></div><button class="link" data-ask="#${r.id} 请分析原因和排查建议">${icon("Sparkles", 15)}问 AI</button><button class="outline" data-action="packet">${icon("Download", 15)}开发单 .md</button></div>
+    `<h1>${esc(r.title)}</h1><div class="flex meta">${person(r.author)} ${fmt(r.created, true)} ${safeSource ? `<a href="${esc(safeSource)}" target="_blank" rel="noreferrer">GitHub ↗</a>` : ""}<div class="spacer"></div><button class="link" data-ask="#${r.id} 请分析原因和排查建议">${icon("Sparkles", 15)}问 AI</button><button class="outline" data-action="packet">${icon("Download", 15)}开发单 .md</button></div>
  <div class="body">${esc(r.body) || "未填写描述"}</div>
- <div class="flex">${kind(r.kind)}${pri(r.priority)} ${r.module}<div class="spacer"></div>${person(r.owner)}</div>
+ <div class="flex">${kind(r.kind)}${pri(r.priority)} ${esc(r.module)}<div class="spacer"></div>${person(r.owner)}</div>
  ${r.solution ? `<div class="solution"><b>解决方案</b><div>${esc(r.solution)}</div></div>` : ""}
  ${evidence(r.prediction)}
  ${lead() && info.states.indexOf(r.state) < 2 ? triage(r) : ""}

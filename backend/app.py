@@ -214,8 +214,13 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
     app = Flask(
         __name__, static_folder=str(ROOT / "frontend"), static_url_path="/assets"
     )
+    secret_key = secret or os.environ.get("TRACEKIT_SECRET_KEY")
+    if not secret_key:
+        if service:
+            raise RuntimeError("集群模式必须提供 TRACEKIT_SECRET_KEY 或 secret 参数")
+        secret_key = secrets.token_bytes(32)
     app.config.update(
-        SECRET_KEY=secret or secrets.token_bytes(32),
+        SECRET_KEY=secret_key,
         SESSION_COOKIE_SAMESITE="Strict",
         MAX_CONTENT_LENGTH=150000,
         DATABASE=path,
@@ -235,6 +240,22 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
     def busy(e):
         app.logger.exception("database error")
         return jsonify(error="存储暂不可用，请稍后重试"), 503
+
+    @app.errorhandler(Exception)
+    def unexpected(e):
+        if isinstance(e, HTTPException):
+            body = dict(error=e.description)
+            if g.get("trace"):
+                body["trace"] = g.trace
+            return jsonify(body), e.code
+        if isinstance(e, sqlite3.OperationalError):
+            app.logger.exception("database error")
+            return jsonify(error="存储暂不可用，请稍后重试"), 503
+        app.logger.exception("unhandled error")
+        body = dict(error="服务器内部错误，请稍后重试")
+        if g.get("trace"):
+            body["trace"] = g.trace
+        return jsonify(body), 500
 
     @app.before_request
     def before():
@@ -292,23 +313,29 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
 
     @app.get("/healthz")
     def health():
-        """实例自检：数据库可读、outbox 积压与死信数，供网关判断是否可转发。"""
+        """实例自检：默认只返回存活状态，详细指标需内部密钥。"""
         probe = connect(path)
         try:
-            total = probe.execute("SELECT COUNT(*) AS n FROM issues").fetchone()["n"]
-            box = outbox.stats(probe)
+            probe.execute("SELECT 1 FROM issues LIMIT 1").fetchone()
             probe.execute("SELECT 1 FROM users LIMIT 1").fetchone()
         finally:
             probe.close()
-        return jsonify(
+        body = dict(
             ok=True,
             service="issue",
             name=app.config["NAME"],
             mode=("cluster" if app.config["SERVICE"] else "standalone"),
-            issues=total,
-            outbox=box,
-            database=str(path),
         )
+        # 只有带内部密钥的请求才返回详细诊断信息
+        if request.headers.get("X-Internal-Key") == app.config["INTERNAL"]:
+            probe = connect(path)
+            try:
+                total = probe.execute("SELECT COUNT(*) AS n FROM issues").fetchone()["n"]
+                box = outbox.stats(probe)
+            finally:
+                probe.close()
+            body.update(issues=total, outbox=box, database=str(path))
+        return jsonify(body)
 
     @app.teardown_request
     def cleanup(exc):
