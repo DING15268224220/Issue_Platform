@@ -234,3 +234,34 @@ def test_gateway_fails_over_and_reports_502(cluster):
     assert res.json["trace"] and res.json["instances"]
     # 网关自身仍然健康，只是下游全部不可用
     assert client.get("/healthz").status_code == 503
+
+
+def test_gateway_retry_policy(cluster, monkeypatch):
+    from backend import gateway
+
+    client = login(cluster["gateway"].test_client())
+    original = gateway.internal_request
+    attempts = []
+
+    def lost_reply(method, url, **kwargs):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise requests.ReadTimeout("reply lost")
+        return original(method, url, **kwargs)
+
+    monkeypatch.setattr(gateway, "internal_request", lost_reply)
+    headers = {"X-TraceKit": "1"}
+    path = "/api/projects/1/issues"
+    data = {"title": "连接中断后重试"}
+    assert client.post(path, headers=headers, json=data).status_code == 502
+    assert len(attempts) == 1
+    attempts.clear()
+    assert client.get(path).status_code == 200
+    assert len(attempts) == 2
+    attempts.clear()
+    headers["Idempotency-Key"] = "retry-after-timeout"
+    assert client.post(path, headers=headers, json=data).status_code == 201
+    assert len(attempts) == 2
+    attempts.clear()
+    assert client.post("/api/projects/1/versions", headers=headers, json={}).status_code == 502
+    assert len(attempts) == 1

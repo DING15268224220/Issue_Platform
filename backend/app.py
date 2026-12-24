@@ -377,8 +377,21 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         if cached is None:
             g.idem = key
             return None
+        body = cached["body"]
+        if request.endpoint == "item":
+            # An earlier assignee may no longer see this ticket or its neighbours.
+            row = issue(request.view_args["i"])
+            if body.get("related") and g.user["role"] != ADMIN:
+                candidates = [r["id"] for r in body["related"]]
+                scope, params = issue_scope(g.user)
+                placeholders = ",".join("?" for _ in candidates)
+                visible = {r["id"] for r in g.db.execute(
+                    f"SELECT id FROM issues WHERE project=? AND id IN ({placeholders}) AND {scope}",
+                    (row["project"], *candidates, *params),
+                )}
+                body["related"] = [r for r in body["related"] if r["id"] in visible]
         res = app.response_class(
-            json.dumps(cached["body"], ensure_ascii=False),
+            json.dumps(body, ensure_ascii=False),
             status=cached["status"],
             mimetype="application/json",
         )
@@ -393,23 +406,19 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
             replay = once()
             if replay is not None:
                 return replay
-            try:
+            if not g.get("idem"):
+                return view(*args, **kwargs)
+            # Reservation, business changes, outbox and saved response commit together.
+            with g.db:
                 res = app.make_response(view(*args, **kwargs))
-            except BaseException:
-                key = g.pop("idem", None)
-                if key:
-                    idempotency.drop(g.db, key)
-                raise
-            key = g.pop("idem", None)
-            if key:
                 if 200 <= res.status_code < 300:
                     idempotency.finish(
-                        g.db, key, res.status_code, res.get_json(silent=True) or {}
+                        g.db, g.idem, res.status_code, res.get_json(silent=True) or {}
                     )
                     res.headers["Idempotent-Key"] = "1"
                 else:
-                    idempotency.drop(g.db, key)
-            return res
+                    g.db.rollback()
+                return res
 
         return wrapper
 
@@ -592,8 +601,8 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         abort(404)
 
     def write_scope():
-        # For a keyed write, idempotency.finish commits the response and changes together.
-        return nullcontext() if cluster.enabled() and g.get("idem") else g.db
+        # The outer idempotency wrapper owns the transaction for keyed writes.
+        return nullcontext() if g.get("idem") else g.db
 
     @idempotent
     def create_issue(p):

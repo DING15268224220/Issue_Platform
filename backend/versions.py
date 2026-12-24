@@ -164,6 +164,9 @@ def create(p):
         abort(400, "无效的项目来源")
     digest = hashlib.sha256(data).hexdigest()
     with g.db:
+        # Match the issue transition lock order (issue, snapshot, project).
+        if issue and getattr(g.db, "postgres", False):
+            g.db.execute("SELECT id FROM issues WHERE project=? AND id=? FOR UPDATE", (p, issue))
         check_project(p, lock=True)
         validate_issue(p, issue)
         head = latest(p)
@@ -176,7 +179,11 @@ def create(p):
                          (p, url, ref, sha, now()))
             if remote and (url, ref, sha) == (remote["url"], remote["ref"], remote["commit_id"]):
                 return jsonify(unchanged=True, skipped=skipped)
-        if not issue and head["digest"] == digest:
+        # ZIP entry order can vary between browsers. Compare the sorted file
+        # manifest as well as the archive digest, including executable bits.
+        if not issue and head["id"] and (head["digest"] == digest or g.db.execute(
+            "SELECT 1 FROM snapshots WHERE id=? AND manifest=?", (head["id"], manifest)
+        ).fetchone()):
             return jsonify(unchanged=True, skipped=skipped)
         number = g.db.execute("SELECT COALESCE(MAX(number),0)+1 AS n FROM snapshots WHERE project=?",
                               (p,)).fetchone()["n"]
@@ -206,10 +213,16 @@ def publish(p, v):
     if not admin():
         abort(403)
     with g.db:
+        # Reopening takes the snapshot lock before updating the project revision.
+        if getattr(g.db, "postgres", False):
+            g.db.execute("SELECT id FROM snapshots WHERE project=? AND id=? FOR UPDATE", (p, v))
         check_project(p, lock=True)
         head = latest(p)
         version = select(p, v)
-        if version["state"] != "passed" or g.data.get("latest") != head["id"]:
+        expected = g.data.get("latest")
+        if "latest" not in g.data or (expected is not None and type(expected) is not int):
+            abort(400, "请提供当前发布版 ID，首次发布传 null")
+        if version["state"] != "passed" or expected != head["id"]:
             abort(409, "请先验收修复，或刷新后确认当前版本")
         if version["parent"] != head["id"] and g.data.get("confirmed") is not True:
             abort(409, "基线已变化，请核对差异后确认发布")

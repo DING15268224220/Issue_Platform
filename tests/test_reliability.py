@@ -195,3 +195,58 @@ def test_admin_operations_are_project_scoped(fresh):
         assert stats(db)["sent"] == 2
     finally:
         db.close()
+
+
+def test_replay_commit_failure_is_atomic(fresh, monkeypatch):
+    from backend import idempotency
+
+    user = sign(fresh, "yurong")
+    path = "projects/1/issues"
+    payload = dict(key="commit-failure", title="提交回放时模拟存储异常")
+
+    def fail(*args):
+        raise RuntimeError("simulated response-store failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(idempotency, "finish", fail)
+        assert post(user, path, **payload).status_code == 500
+    db = connect(fresh.config["DATABASE"])
+    try:
+        assert not db.execute("SELECT 1 FROM idempotency").fetchone()
+        assert not db.execute("SELECT 1 FROM issues WHERE title=?", (payload["title"],)).fetchone()
+        assert stats(db)["pending"] == 0
+        assert post(user, path, **payload).status_code == 201
+        assert stats(db)["pending"] == 1
+    finally:
+        db.close()
+
+
+def test_replay_rechecks_assignment(fresh):
+    lead, member = sign(fresh, "admin"), sign(fresh, "yurong")
+    pid = post(lead, "projects", name="改派后查看范围").json["id"]
+    triage = dict(action="分诊", kind="缺陷", module="其他", priority="P2")
+    ticket = post(lead, f"projects/{pid}/issues", title="列表显示失败").json["id"]
+    route = f"issues/{ticket}"
+    assert post(lead, route, owner=2, version=1, **triage).status_code == 200
+    comment = dict(key="comment-retry", action="评论", note="请求复查", version=2)
+    assert post(member, route, **comment).status_code == 200
+    assert post(lead, route, owner=3, version=3, **triage).status_code == 200
+    assert post(member, route, **comment).status_code == 404
+    assert lead.get("/api/" + route).json["version"] == 4
+
+
+def test_replay_filters_previous_neighbours(fresh):
+    lead, member = sign(fresh, "admin"), sign(fresh, "yurong")
+    pid = post(lead, "projects", name="相似工单范围").json["id"]
+    path = f"projects/{pid}/issues"
+    first = post(lead, path, title="报表列表显示失败").json["id"]
+    other = post(member, path, title="报表列表显示失败").json["id"]
+    triage = dict(action="分诊", kind="缺陷", module="其他", priority="P2")
+    assert post(lead, f"issues/{first}", owner=2, version=1, **triage).status_code == 200
+    comment = dict(action="评论", key="related", note="需要核实", version=1)
+    saved = post(member, f"issues/{other}", **comment)
+    assert [r["id"] for r in saved.json["related"]] == [first]
+    assert post(lead, f"issues/{first}", owner=3, version=2, **triage).status_code == 200
+    replay = post(member, f"issues/{other}", **comment)
+    assert replay.headers["Idempotent-Replay"] == "1"
+    assert replay.json["related"] == [] and replay.json["version"] == 2

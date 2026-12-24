@@ -127,9 +127,26 @@ def test_publication_requires_current_baseline_and_confirmation(tmp_path):
     act(admin, "验证通过", note="通过")
     latest = upload(admin, data=b"other change").json["id"]
     path = f"{ROOT}/{fix}/publish"
+    assert post(admin, path).status_code == 400
+    assert post(admin, path, latest=True).status_code == 400
     assert post(admin, path, latest=initial, confirmed=True).status_code == 409
     assert post(admin, path, latest=latest).status_code == 409
     assert admin.get(ROOT).json["latest"] == latest
     assert post(admin, path, latest=latest, confirmed=True).status_code == 200
     act(admin, "重新打开", note="问题复发")
     assert member.get(ROOT).json["latest"] == fix
+
+
+def test_same_files_in_different_order_do_not_create_version(tmp_path):
+    admin = create_app(tmp_path / "order.db").test_client()
+    assert post(admin, "/api/login", login="admin", password="trace123").status_code == 200
+
+    def submit(paths):
+        files = [(io.BytesIO(name.encode()), name, "text/plain") for name in paths]
+        return admin.post(ROOT, headers=HEAD, data={"paths": paths, "files": files})
+
+    first = submit(["a.py", "b.py"])
+    assert first.status_code == 201
+    again = submit(["b.py", "a.py"])
+    assert again.status_code == 200 and again.json["unchanged"]
+    assert len(admin.get(ROOT).json["versions"]) == 1

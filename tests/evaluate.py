@@ -58,6 +58,14 @@ if __name__ == "__main__":
         client.post(
             "/api/login", headers=h, json=dict(login="admin", password="trace123")
         )
+        # N01 uses a fixed project size, even if the seed data later changes.
+        url = "/api/projects/1/issues"
+        initial = len(client.get(url).get_json())
+        assert initial <= 100
+        for i in range(initial, 100):
+            response = client.post(url, headers=h, json={"title": f"列表分页显示异常 {i + 1}"})
+            assert response.status_code == 201
+        assert len(client.get(url).get_json()) == 100
         times = []
         for j in range(100):
             start = perf_counter()
@@ -69,7 +77,7 @@ if __name__ == "__main__":
             assert r.status_code == 200
             times.append((perf_counter() - start) * 1000)
         print(
-            "preview ms P50/P95",
+            "N01 100 issues, 100 previews, ms P50/P95",
             round(median(times), 2),
             round(quantiles(times, n=100)[94], 2),
         )

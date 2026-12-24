@@ -5,7 +5,7 @@
 收到两条不同版本的消息。这里用 (用户, 路径, 键) 做唯一约束：
 第一次请求先占位，成功后把状态码和响应体存下来；同一个键再来直接回放，不再执行业务。
 
-占位行有「status=0 处理中」状态：并发重试撞上同一个键时不会两个都执行，后到的直接
+占位行有「status=0 处理中」状态：并发重试撞上同一个键时不会两个都执行，后到的可能等待首个事务提交，随后回放或
 收到 409，由客户端稍后重试。业务失败（4xx/5xx 或抛异常）会撤销占位，不影响用户改正后
 用同一个键重试。
 """
@@ -46,9 +46,7 @@ def begin(db, key, actor, path):
             "INSERT INTO idempotency(key,actor,path,status,body,created) VALUES(?,?,?,0,'',?)",
             (key, actor, path, int(time.time())),
         )
-        # PostgreSQL keeps the reservation, business write and replay in one transaction.
-        if not getattr(db, "postgres", False):
-            db.commit()
+        # Both adapters keep the reservation uncommitted until the response is saved.
     except sqlite3.IntegrityError:  # 并发抢占同一个键，交给对方处理
         db.rollback()
         raise InFlight(key)
@@ -61,16 +59,6 @@ def finish(db, key, status, body):
         "UPDATE idempotency SET status=?,body=? WHERE key=?",
         (int(status), json.dumps(body, ensure_ascii=False), key),
     )
-    db.commit()
-
-
-def drop(db, key):
-    """撤销占位（业务失败或异常），允许客户端用同一个键重试。"""
-    if getattr(db, "postgres", False):
-        db.rollback()
-        return
-    db.execute("DELETE FROM idempotency WHERE key=? AND status=0", (key,))
-    db.commit()
 
 
 def sweep(db, keep=KEEP):

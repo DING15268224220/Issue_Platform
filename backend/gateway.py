@@ -9,6 +9,7 @@
 """
 
 import itertools
+import re
 import time
 
 import requests
@@ -61,6 +62,8 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
             time.time_ns() & 0xFFFFFFFFFFFF
         )
         if request.method == "POST":
+            if request.is_json and (request.content_length or 0) > 150000:
+                abort(413, "请求过大")
             if request.headers.get("X-TraceKit") != "1" or not (
                 request.is_json or (request.path.endswith("/versions") and request.mimetype == "multipart/form-data")
             ):
@@ -83,8 +86,10 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
         data = request.get_json()
         if not isinstance(data, dict):
             abort(400, "需要 JSON 对象")
-        name_in = str(data.get("login", "")).strip()[:40]
-        password = data.get("password")
+        name_in, password = data.get("login"), data.get("password")
+        if not isinstance(name_in, str) or not 0 < len(name_in.strip()) <= 40:
+            abort(400, "账号格式有误")
+        name_in = name_in.strip()
         db = connect(app.config["DATABASE"])
         try:
             row = db.execute("SELECT * FROM users WHERE login=?", (name_in,)).fetchone()
@@ -94,7 +99,7 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
             not row
             or row["role"] not in ROLES
             or not isinstance(password, str)
-            or not check_password_hash(row["password"], password)
+            or not check_password_hash(row["password"], password.strip())
         ):
             abort(401, "账号或密码错误")
         if "role" in data and data["role"] != row["role"]:
@@ -125,6 +130,9 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
             )
             headers[handoff.ACTOR] = body
             headers[handoff.SIGN] = sign
+        keyed_write = bool(headers.get("Idempotency-Key")) and re.fullmatch(
+            r"/api/(?:projects/[0-9]+/issues|issues/[0-9]+)", request.path
+        )
         payload = request.get_data()
         start = next(order) % len(app.config["ISSUES"])
         failed = []
@@ -140,8 +148,9 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
                     allow_redirects=False,
                 )
             except requests.RequestException as exc:
-                if request.method == "POST" and "/versions" in request.path:
-                    return jsonify(error="连接中断，请刷新版本列表确认结果"), 502
+                # A lost response does not tell us whether the write committed.
+                if request.method == "POST" and not keyed_write:
+                    return jsonify(error="连接中断，请刷新确认操作结果后再试", trace=g.trace), 502
                 failed.append("%s(%s)" % (base, exc.__class__.__name__))
                 continue
             out = app.response_class(
