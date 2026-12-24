@@ -54,41 +54,51 @@ def key_of(row):
     return "{aggregate}:{aggregate_id}:{version}:{action}".format(**dict(row))
 
 
-def pending(db, limit=50):
-    """所有尚未投递的消息（含等待重试的），给运维界面看全貌。"""
+def _scope(project):
+    # Workers handle all projects. Manual operations follow the project in the URL.
+    if project is None:
+        return "", ()
+    return (" AND aggregate='issue' AND aggregate_id IN "
+            "(SELECT id FROM issues WHERE project=?)", (project,))
+
+
+def pending(db, limit=50, *, project=None):
+    clause, args = _scope(project)
     return [
         dict(r)
         for r in db.execute(
-            "SELECT * FROM outbox WHERE status='pending' ORDER BY id LIMIT ?", (limit,)
+            "SELECT * FROM outbox WHERE status='pending'" + clause + " ORDER BY id LIMIT ?", (*args, limit)
         )
     ]
 
 
-def due(db, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
-    """本轮真正该投的消息：未超次数且已过退避时间。"""
+def due(db, limit=50, max_attempts=MAX_ATTEMPTS, now=None, *, project=None):
+    clause, args = _scope(project)
     now = int(now if now is not None else time.time())
     return [
         dict(r)
         for r in db.execute(
             "SELECT * FROM outbox WHERE status='pending' AND attempts<? AND visible_at<=? "
-            "ORDER BY id LIMIT ?",
-            (max_attempts, now, limit),
+            + clause + " ORDER BY id LIMIT ?",
+            (max_attempts, now, *args, limit),
         )
     ]
 
 
-def dead(db, limit=50):
-    """进入死信的消息，供人工排查与重入队。"""
+def dead(db, limit=50, *, project=None):
+    clause, args = _scope(project)
     return [
         dict(r)
         for r in db.execute(
-            "SELECT * FROM outbox WHERE status='dead' ORDER BY id DESC LIMIT ?", (limit,)
+            "SELECT * FROM outbox WHERE status='dead'" + clause + " ORDER BY id DESC LIMIT ?", (*args, limit)
         )
     ]
 
 
-def stats(db):
-    rows = db.execute("SELECT status,COUNT(*) AS n FROM outbox GROUP BY status").fetchall()
+def stats(db, *, project=None):
+    clause, args = _scope(project)
+    rows = db.execute("SELECT status,COUNT(*) AS n FROM outbox WHERE 1=1"
+                      + clause + " GROUP BY status", args).fetchall()
     out = {"pending": 0, "sent": 0, "dead": 0}
     for r in rows:
         out[r["status"]] = r["n"]
@@ -103,15 +113,16 @@ def default_handler(row):
     log.info("consume %s", key_of(row))
 
 
-def claim(db, limit, max_attempts, now):
+def claim(db, limit, max_attempts, now, project=None):
     if not getattr(db, "postgres", False):
-        yield from due(db, limit, max_attempts, now)
+        yield from due(db, limit, max_attempts, now, project=project)
         return
+    clause, args = _scope(project)
     # Keep the row locked until dispatch commits the individual outcome.
     for _ in range(limit):
         row = db.execute(
             "SELECT * FROM outbox WHERE status='pending' AND attempts<? AND visible_at<=? "
-            "ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED", (max_attempts, now)
+            + clause + " ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED", (max_attempts, now, *args)
         ).fetchone()
         if not row:
             db.commit()
@@ -119,7 +130,7 @@ def claim(db, limit, max_attempts, now):
         yield dict(row)
 
 
-def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
+def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None, *, project=None):
     """按 id 顺序投递到期的待发送消息，返回本次投递统计。
 
     - handler 抛异常：累计 attempts，按 backoff 推迟 visible_at，下一轮退避后再试；
@@ -129,7 +140,7 @@ def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
     handler = handler or default_handler
     now = int(now if now is not None else time.time())
     sent = skipped = failed = dead_count = 0
-    for row in claim(db, limit, max_attempts, now):
+    for row in claim(db, limit, max_attempts, now, project):
         key = key_of(row)
         try:
             if db.execute("SELECT 1 FROM consumed WHERE key=?", (key,)).fetchone():
@@ -181,13 +192,16 @@ def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
     return dict(sent=sent, skipped=skipped, failed=failed, dead=dead_count)
 
 
-def requeue(db, ids=None):
+def requeue(db, ids=None, *, project=None):
     """把死信重新放回待投递：重置次数与错误、立刻可见，投递给下一轮 worker。"""
     sql = "UPDATE outbox SET status='pending',attempts=0,error='',visible_at=0 WHERE status='dead'"
-    params = ()
+    clause, params = _scope(project)
+    sql += clause
+    if ids == []:
+        return 0
     if ids:
         sql += " AND id IN (%s)" % ",".join("?" * len(ids))
-        params = tuple(ids)
+        params += tuple(ids)
     cur = db.execute(sql, params)
     db.commit()
     return cur.rowcount

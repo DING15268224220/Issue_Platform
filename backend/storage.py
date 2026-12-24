@@ -1,4 +1,5 @@
 import sqlite3
+from pathlib import Path
 import json
 import time
 from werkzeug.security import generate_password_hash
@@ -302,6 +303,8 @@ def migrate(db):
 
 
 def initialize(path, demo):
+    if path != "postgresql":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
     db = connect(path)
     if getattr(db, "postgres", False):
         from .postgres import schema
@@ -317,8 +320,6 @@ def initialize(path, demo):
             "SELECT 1 FROM users WHERE role IN ('负责人','报告人','测试','开发')"
         ).fetchone()
     ):
-        from pathlib import Path
-
         backup = Path(str(path) + ".before-v3")
         if not backup.exists():
             target = sqlite3.connect(backup)

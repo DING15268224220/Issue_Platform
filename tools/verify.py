@@ -67,7 +67,15 @@ def verify(port):
         print("PASS",step)
     admin, member = client(),client()
     check(call(admin,"/healthz").json()["ok"], "health")
-    check("versions.js" in call(admin,"/").text and call(admin,"/assets/versions.js").ok, "web assets")
+    home = call(admin, "/")
+    check("text/html" in home.headers.get("Content-Type", ""), "home page")
+    for name, mime in (("app.js", "javascript"), ("icons.js", "javascript"),
+                       ("studio.js", "javascript"), ("versions.js", "javascript"),
+                       ("style.css", "text/css"), ("studio.css", "text/css"),
+                       ("versions.css", "text/css"), ("logo.svg", "image/svg+xml")):
+        path = "/assets/" + name
+        resource = call(admin, path)
+        check(path in home.text and resource.content and mime in resource.headers.get("Content-Type", ""), name)
     for c, login in ((admin,"admin"),(member,"yurong")):
         call(c,"/api/login",dict(login=login,password="trace123"))
     check(call(member,"/api/session").json()["user"]["id"] == 2, "demo login")

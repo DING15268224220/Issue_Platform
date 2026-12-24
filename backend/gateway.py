@@ -10,27 +10,32 @@
 
 import itertools
 import time
-from pathlib import Path
 
 import requests
-from flask import Flask, abort, g, jsonify, request, session
+from flask import abort, g, jsonify, request, session
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
 
 from . import config, handoff
+from .web import web_app
 from .roles import ROLES
 from .storage import connect
 
-ROOT = Path(__file__).resolve().parents[1]
 TIMEOUT = 10
 
 
+def internal_request(method, url, **kwargs):
+    # A machine-wide proxy must never receive local gateway traffic.
+    with requests.Session() as client:
+        client.trust_env = False
+        return client.request(method, url, **kwargs)
+
+
 def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
-    app = Flask(
-        __name__, static_folder=str(ROOT / "frontend"), static_url_path="/assets"
-    )
+    app = web_app(__name__)
     app.config.update(
         SECRET_KEY=secret or config.session_key(path),
+        SESSION_COOKIE_NAME="tracekit_gateway" if demo else "tracekit_gateway_team",
         SESSION_COOKIE_SAMESITE="Strict",
         SESSION_COOKIE_HTTPONLY=True,
         MAX_CONTENT_LENGTH=34 * 1024 * 1024,
@@ -73,13 +78,11 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
             res.headers["X-Request-Id"] = g.get("trace", "")
         return res
 
-    @app.get("/")
-    def index():
-        return app.send_static_file("index.html")
-
     @app.post("/api/login")
     def login():
-        data = request.get_json() or {}
+        data = request.get_json()
+        if not isinstance(data, dict):
+            abort(400, "需要 JSON 对象")
         name_in = str(data.get("login", "")).strip()[:40]
         password = data.get("password")
         db = connect(app.config["DATABASE"])
@@ -128,7 +131,7 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
         for step in range(len(app.config["ISSUES"])):
             base = app.config["ISSUES"][(start + step) % len(app.config["ISSUES"])]
             try:
-                res = requests.request(
+                res = internal_request(
                     request.method,
                     base + target,
                     data=payload,
@@ -186,7 +189,7 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
         rows = []
         for base in app.config["ISSUES"]:
             try:
-                res = requests.get(base + "/healthz", timeout=3)
+                res = internal_request("GET", base + "/healthz", timeout=3)
                 rows.append(
                     dict(
                         url=base,

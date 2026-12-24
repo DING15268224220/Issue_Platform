@@ -161,3 +161,37 @@ def test_requeue_endpoint_admin_only(fresh):
     assert post(lead, "projects/1/requeue").status_code == 200
     body = lead.get("/api/projects/1/outbox").json
     assert "dead" in body and "stats" in body
+
+
+def test_admin_operations_are_project_scoped(fresh):
+    lead = sign(fresh, "admin")
+    for project in (1, 2):
+        assert post(lead, f"projects/{project}/issues", title="导入测试").status_code == 201
+
+    def queue(project):
+        return lead.get(f"/api/projects/{project}/outbox").json
+
+    one, two = queue(1), queue(2)
+    assert one["stats"]["pending"] == len(one["pending"]) == 1
+    assert two["stats"]["pending"] == len(two["pending"]) == 1
+    first, second = one["pending"][0]["id"], two["pending"][0]["id"]
+    assert first != second
+    db = connect(fresh.config["DATABASE"])
+    try:
+        db.execute("UPDATE outbox SET status='dead'")
+        db.commit()
+        assert stats(db)["dead"] == 2
+        assert len(queue(1)["dead"]) == 1
+        retry = "projects/1/requeue"
+        assert post(lead, retry, ids=[]).json["requeued"] == 0
+        assert post(lead, retry, ids=None).status_code == 400
+        assert post(lead, retry, ids=[second]).json["requeued"] == 0
+        assert post(lead, retry).json["requeued"] == 1
+        assert queue(2)["stats"]["dead"] == 1
+        assert post(lead, "projects/2/requeue", ids=[first, second]).json["requeued"] == 1
+        assert post(lead, "projects/1/dispatch").json["sent"] == 1
+        assert queue(2)["stats"]["pending"] == 1
+        assert dispatch(db)["sent"] == 1
+        assert stats(db)["sent"] == 2
+    finally:
+        db.close()

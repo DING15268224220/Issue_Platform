@@ -2,19 +2,37 @@
 
 TraceKit 把问题报告、分诊、修复源码和验收记录放在同一个项目里。成员可以下载当前版本，在本地修改后上传完整项目，随工单一起送验。管理者能查看文件差异、退回修复或在验收通过后发布新版本。
 
-## 先跑通一次验收
+## 第一次运行
 
-建议使用 Python 3.12 和独立虚拟环境。克隆仓库或解压源码 ZIP 后，进入包含 `run.py` 的目录。助教或自动化测试可直接执行前两条命令，第三条用于手动体验。
+只想看系统或交给助教验收，先用单机版。准备 [Python](https://www.python.org/downloads/)（推荐 3.12）、现代浏览器和可写的项目目录。第一次安装依赖需要能访问 Python 包源。单机版自动建库，无需单独安装数据库、Docker、Node.js 或大模型，也不用创建 `.env`。
 
-```bash
-python -m pip install -r requirements.txt
-python tools/verify.py
-python run.py
+1. 从 GitHub 下载 ZIP 并**完整解压**，或运行 `git clone https://github.com/DING15268224220/Issue_Platform.git`。私有仓库需要读取权限，传给没有权限的测试环境时可提供完整源码 ZIP。
+2. 打开含有 `run.py`、`requirements.txt` 和 `tools` 的文件夹，在这里打开终端。Windows 可在文件夹地址栏输入 `powershell` 回车。
+3. 按自己的系统运行下面一组命令。任一步报错先停下，参照[部署指南的环境检查和排错表](docs/部署指南.md)。已经装好 Python 的 Windows 用户也可双击 `启动系统.bat` 选择 1 进入演示。
+
+### Windows PowerShell
+
+```powershell
+python --version
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe tools/verify.py
+.\.venv\Scripts\python.exe run.py
 ```
 
-出现 **`TRACEKIT_VERIFY_OK`** 表示临时服务已跑通登录、版本上传、工单流转、差异比较、发布和历史下载等检查。脚本使用临时数据库和随机本机端口，结束后关闭服务。安装依赖后，这条流程可离线运行，无需 Docker、GPU、模型或 API 密钥。
+### Linux 或 macOS 终端
 
-手动访问 [单机版](http://127.0.0.1:5090)。演示账号为平台管理者 `admin` 和普通用户 `yurong`、`ligen`、`jiangqichun`，统一密码 `trace123`。演示数据为模拟数据，请勿上传私密源码或凭据。
+```bash
+python3 --version
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python tools/verify.py
+.venv/bin/python run.py
+```
+
+**助教或 AI 验收**　运行到 `TRACEKIT_VERIFY_OK` 即可结束，省略最后一行。脚本使用临时数据库和随机回环端口，自动检查首页资源、登录、工单送验、源码比较、发布和新旧版本下载，退出后自动停服。安装依赖后可以离线执行。完整测试见[测试报告](docs/测试报告.md)。
+
+**人工体验**　执行最后一行并保持终端开启，打开 [http://127.0.0.1:5090](http://127.0.0.1:5090)。选择「平台管理者」登录 `admin`，或选择「普通用户」登录 `yurong`、`ligen`、`jiangqichun`，统一演示密码 `trace123`。按 Ctrl+C 停止，下次只需再执行最后一行。演示环境请勿存放私密源码或凭据。
 
 ## 选择运行方式
 

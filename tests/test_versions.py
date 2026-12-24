@@ -107,3 +107,29 @@ def test_link_and_sync_without_network(actors, monkeypatch):
     assert post(member,ROOT+"/unlink").status_code == 403
     assert post(admin,ROOT+"/unlink").status_code == 200
     assert admin.get(ROOT).json["remote"] is None
+
+
+def test_publication_requires_current_baseline_and_confirmation(tmp_path):
+    app = create_app(tmp_path / "baseline.db")
+    admin, member = app.test_client(), app.test_client()
+    for c, login in [(admin, "admin"), (member, "yurong")]:
+        assert post(c, "/api/login", login=login, password="trace123").status_code == 200
+    initial = upload(admin).json["id"]
+    fix = upload(member, data=b"fix", issue="80").json["id"]
+    issue = "/api/issues/80"
+
+    def act(client, action, **fields):
+        version = client.get(issue).json["version"]
+        assert post(client, issue, action=action, version=version, **fields).status_code == 200
+
+    act(member, "更新清单", checked=[0, 1, 2])
+    act(member, "提交验证", snapshot=fix, note="已复测")
+    act(admin, "验证通过", note="通过")
+    latest = upload(admin, data=b"other change").json["id"]
+    path = f"{ROOT}/{fix}/publish"
+    assert post(admin, path, latest=initial, confirmed=True).status_code == 409
+    assert post(admin, path, latest=latest).status_code == 409
+    assert admin.get(ROOT).json["latest"] == latest
+    assert post(admin, path, latest=latest, confirmed=True).status_code == 200
+    act(admin, "重新打开", note="问题复发")
+    assert member.get(ROOT).json["latest"] == fix

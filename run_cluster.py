@@ -4,7 +4,7 @@
     python run_cluster.py --issues 3      # 再扩一个实例
     python run_cluster.py --port 6080 --base 6081
 
-三个角色是三个独立进程，共用同一个 SQLite 文件（WAL 模式）。可以单独 kill 掉某个实例，
+三个角色分别运行在独立进程中，共用同一个 SQLite 文件（WAL 模式）。可以单独 kill 掉某个实例，
 网关会自动跳过它；重启该实例后它又能接着分担请求，因为实例本身不保存会话。
 """
 
@@ -14,6 +14,8 @@ import subprocess
 import sys
 import time
 import webbrowser
+
+import requests
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -23,6 +25,23 @@ PY = sys.executable
 def spawn(argv):
     print("+", " ".join(argv), flush=True)
     return subprocess.Popen(argv, cwd=str(ROOT))
+
+
+def wait_ready(url, children, timeout=30):
+    deadline = time.monotonic() + timeout
+    with requests.Session() as client:
+        client.trust_env = False
+        while time.monotonic() < deadline:
+            if any(child.poll() is not None for child in children):
+                raise SystemExit("启动进程异常退出，请检查端口占用及上方错误信息。")
+            try:
+                response = client.get(url + "/healthz", timeout=2)
+                if response.ok and response.json().get("ok"):
+                    return
+            except (requests.RequestException, ValueError):
+                pass
+            time.sleep(0.2)
+    raise SystemExit(f"等待 {url} 超时，请检查实例端口和数据库路径。")
 
 
 def main():
@@ -43,58 +62,42 @@ def main():
     if args.issues < 1:
         parser.error("至少需要一个 Issue 实例")
 
-    from backend.storage import initialize  # 先建库，避免多个实例同时初始化
+    if not (1 <= args.port <= 65535 and 1 <= args.base <= 65536 - args.issues):
+        parser.error("端口须在 1–65535 之间")
+    if args.base <= args.port < args.base + args.issues:
+        parser.error("网关端口不能与实例端口重叠")
 
-    initialize(args.database, True)
+    from backend import config
+    from backend.storage import initialize
 
+    # Resolve once before starting children with a different working directory.
+    database = str(Path(args.database).resolve())
+    initialize(database, True)
+    config.session_key(database)
+    config.internal_key(database)
     bases = ["http://127.0.0.1:%d" % (args.base + n) for n in range(args.issues)]
-    children = []
-    for n, _ in enumerate(bases):
-        children.append(
-            spawn(
-                [
-                    PY,
-                    "run.py",
-                    "--issue",
-                    "--database",
-                    args.database,
-                    "--port",
-                    str(args.base + n),
-                ]
-            )
-        )
-    time.sleep(1.5)  # 等实例开始监听，再让网关接客
-    children.append(
-        spawn(
-            [
-                PY,
-                "run.py",
-                "--gateway",
-                "--database",
-                args.database,
-                "--upstream",
-                ",".join(bases),
-                "--port",
-                str(args.port),
-            ]
-        )
-    )
-    children.append(
-        spawn([PY, "run.py", "--dispatch", "--database", args.database])
-    )
-
     url = "http://127.0.0.1:%d" % args.port
-    print("cluster ready:", url, "|", ", ".join(bases), flush=True)
-    if args.open:
-        webbrowser.open(url)
-
+    children = []
+    command = [PY, "run.py", "--database", database]
     try:
+        for n in range(args.issues):
+            children.append(spawn(command + ["--issue", "--port", str(args.base + n)]))
+        children.append(spawn(command + ["--gateway", "--upstream", ",".join(bases),
+                                         "--port", str(args.port)]))
+        children.append(spawn(command + ["--dispatch"]))
+        wait_ready(url, children)
+        print("cluster ready:", url, "|", ", ".join(bases), flush=True)
+        if args.open:
+            webbrowser.open(url)
+
         while children:
             for child in list(children):
                 code = child.poll()
                 if code is not None:
                     print("child exited:", child.args, code, flush=True)
                     children.remove(child)
+                    if "--gateway" in child.args:
+                        raise SystemExit("网关进程已退出")
             time.sleep(2)
     except KeyboardInterrupt:
         print("stopping cluster", flush=True)
@@ -106,6 +109,7 @@ def main():
                 child.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 child.kill()
+                child.wait()
 
 
 if __name__ == "__main__":

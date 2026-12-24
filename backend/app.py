@@ -8,7 +8,7 @@ from functools import wraps
 from pathlib import Path
 
 import requests
-from flask import Flask, g, request, session, abort, jsonify
+from flask import g, request, session, abort, jsonify
 from werkzeug.security import check_password_hash
 from werkzeug.exceptions import HTTPException
 
@@ -17,6 +17,7 @@ from . import config, cluster, versions
 from . import handoff
 from . import idempotency
 from . import outbox
+from .web import web_app
 from .roles import ADMIN, MEMBER, ROLES, issue_scope
 from .storage import connect, initialize, insert, insert_id, event, now, DEMO
 from .engine import TYPES, BOOK, STATES, PRIORITIES, analyse, guide, suggest, similar
@@ -216,9 +217,7 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         path = ROOT / "data" / ("demo-v3.db" if demo else "team.db")
     if not cluster.enabled():
         initialize(path, demo)
-    app = Flask(
-        __name__, static_folder=str(ROOT / "frontend"), static_url_path="/assets"
-    )
+    app = web_app(__name__)
     secret_key = secret or os.environ.get("TRACEKIT_SECRET_KEY")
     if not secret_key:
         if service or cluster.enabled():
@@ -226,7 +225,7 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         secret_key = secrets.token_bytes(32)
     app.config.update(
         SECRET_KEY=secret_key,
-        SESSION_COOKIE_NAME="tracekit_cluster" if cluster.enabled() else "session",
+        SESSION_COOKIE_NAME="tracekit_cluster" if cluster.enabled() else ("tracekit_demo" if demo else "tracekit_team"),
         SESSION_COOKIE_SAMESITE="Strict",
         MAX_CONTENT_LENGTH=34 * 1024 * 1024,
         MAX_FORM_PARTS=6100,
@@ -414,10 +413,6 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
 
         return wrapper
 
-    @app.get("/")
-    def index():
-        return app.send_static_file("index.html")
-
     @app.get("/api/session")
     def info():
         if not g.user:
@@ -502,9 +497,9 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
             if op == "outbox":
                 require_admin()
                 return jsonify(
-                    pending=outbox.pending(g.db, 50),
-                    dead=outbox.dead(g.db, 50),
-                    stats=outbox.stats(g.db),
+                    pending=outbox.pending(g.db, 50, project=p),
+                    dead=outbox.dead(g.db, 50, project=p),
+                    stats=outbox.stats(g.db, project=p),
                 )
         elif op == "ask":
             question = string("question", 500)
@@ -574,15 +569,16 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
             return jsonify(count=count, skipped=len(rows) - count)
         elif op == "dispatch":
             require_admin()
-            return jsonify(outbox.dispatch(g.db, outbox.default_handler, 50))
+            return jsonify(outbox.dispatch(g.db, outbox.default_handler, 50, project=p))
         elif op == "requeue":
             require_admin()
             ids = g.data.get("ids")
-            if ids is not None and (
-                not isinstance(ids, list) or any(type(x) != int for x in ids)
+            if "ids" in g.data and (
+                not isinstance(ids, list) or len(ids) > 500
+                or any(type(x) != int or not 0 < x < 2**63 for x in ids)
             ):
-                abort(400, "ids 须为整数数组")
-            return jsonify(requeued=outbox.requeue(g.db, ids or None))
+                abort(400, "ids 须为最多 500 个正整数的数组")
+            return jsonify(requeued=outbox.requeue(g.db, ids, project=p))
         elif op == "issues":
             return create_issue(p)
         elif op == "preview":
