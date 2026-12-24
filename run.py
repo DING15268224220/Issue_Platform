@@ -10,7 +10,7 @@ from pathlib import Path
 from waitress import serve
 from werkzeug.security import generate_password_hash
 
-from backend import config
+from backend import config, cluster
 from backend.app import create_app
 from backend.gateway import create_gateway
 from backend.outbox import default_handler, dispatch
@@ -61,11 +61,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     demo = not (args.team or args.add)
-    path = database(args.database, demo)
+    path = "postgresql" if cluster.enabled() else database(args.database, demo)
 
     if args.issue:
         app = create_app(
-            path, demo=demo, service=True, name="issue:%d" % args.port
+            path, demo=demo, service=True, name="issue:%d" % args.port,
+            secret=os.environ.get("TRACEKIT_SECRET_KEY") or config.session_key(path),
         )
         print("issue", app.config["DATABASE"], flush=True)
         serve(app, host="127.0.0.1", port=args.port, threads=6)
@@ -73,14 +74,14 @@ if __name__ == "__main__":
         bases = [x.strip() for x in args.upstream.split(",") if x.strip()] or (
             config.instances(path)
         )
-        if not Path(path).exists():
+        if not cluster.enabled() and not Path(path).exists():
             initialize(path, demo)
         app = create_gateway(path, bases, demo=demo)
         print("gateway", path, "->", bases, flush=True)
         serve(app, host="127.0.0.1", port=args.port, threads=8)
     elif args.dispatch:
         # 独立 worker：与 Web 进程分离，可同时跑多个实例，重复消息由 consumed 表去重。
-        if not Path(path).exists():
+        if not cluster.enabled() and not Path(path).exists():
             initialize(path, demo)
         print("outbox worker", path, flush=True)
         worker = connect(path)
@@ -91,6 +92,9 @@ if __name__ == "__main__":
                 )
                 if result["sent"] or result["failed"] or result["dead"]:
                     print(result, flush=True)
+                if cluster.enabled():
+                    with worker:
+                        cluster.heartbeat(worker)
                 time.sleep(1)
         except KeyboardInterrupt:
             pass
@@ -111,9 +115,9 @@ if __name__ == "__main__":
             )
         print("账号已创建")
     else:
-        app = create_app(path, demo=demo)
+        app = create_app(path, demo=demo, name=os.environ.get("NODE_NAME", "issue"))
         url = f"http://127.0.0.1:{args.port}"
         if args.open or args.desktop:
             threading.Timer(1, launch, args=(url, args.desktop)).start()
         print(url, flush=True)
-        serve(app, host="127.0.0.1", port=args.port, threads=6)
+        serve(app, host="0.0.0.0" if cluster.enabled() else "127.0.0.1", port=args.port, threads=6)

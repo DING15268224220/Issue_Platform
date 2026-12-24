@@ -3,6 +3,7 @@ import os
 import re
 import secrets
 import sqlite3
+from contextlib import nullcontext
 from functools import wraps
 from pathlib import Path
 
@@ -12,12 +13,12 @@ from werkzeug.security import check_password_hash
 from werkzeug.exceptions import HTTPException
 
 from . import assistant
-from . import config
+from . import config, cluster
 from . import handoff
 from . import idempotency
 from . import outbox
 from .roles import ADMIN, MEMBER, ROLES, issue_scope
-from .storage import connect, initialize, insert, event, now, DEMO
+from .storage import connect, initialize, insert, insert_id, event, now, DEMO
 from .engine import TYPES, BOOK, STATES, PRIORITIES, analyse, guide, suggest, similar
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +55,8 @@ def history(p, exclude=0, *, summary=False):
         if summary
         else "*"
     )
+    if cluster.enabled():
+        columns = columns.replace("json_extract(prediction,'$.kind')", "prediction::jsonb ->> 'kind'")
     return [
         dict(r)
         for r in g.db.execute(
@@ -210,23 +213,25 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
     if path is None:
         (ROOT / "data").mkdir(exist_ok=True)
         path = ROOT / "data" / ("demo-v3.db" if demo else "team.db")
-    initialize(path, demo)
+    if not cluster.enabled():
+        initialize(path, demo)
     app = Flask(
         __name__, static_folder=str(ROOT / "frontend"), static_url_path="/assets"
     )
     secret_key = secret or os.environ.get("TRACEKIT_SECRET_KEY")
     if not secret_key:
-        if service:
+        if service or cluster.enabled():
             raise RuntimeError("集群模式必须提供 TRACEKIT_SECRET_KEY 或 secret 参数")
         secret_key = secrets.token_bytes(32)
     app.config.update(
         SECRET_KEY=secret_key,
+        SESSION_COOKIE_NAME="tracekit_cluster" if cluster.enabled() else "session",
         SESSION_COOKIE_SAMESITE="Strict",
         MAX_CONTENT_LENGTH=150000,
         DATABASE=path,
         SERVICE=service,
         NAME=name,
-        INTERNAL=config.internal_key(path),
+        INTERNAL=None if cluster.enabled() else config.internal_key(path),
     )
 
     @app.errorhandler(HTTPException)
@@ -307,7 +312,7 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
             res.headers["Cache-Control"] = "no-store"
         if g.get("trace"):
             res.headers["X-Request-Id"] = g.trace
-        if service:
+        if service or cluster.enabled():
             res.headers["X-Served-By"] = app.config["NAME"]
         return res
 
@@ -324,10 +329,12 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
             ok=True,
             service="issue",
             name=app.config["NAME"],
-            mode=("cluster" if app.config["SERVICE"] else "standalone"),
+            mode=("cluster" if service or cluster.enabled() else "standalone"),
         )
         # 只有带内部密钥的请求才返回详细诊断信息
-        if request.headers.get("X-Internal-Key") == app.config["INTERNAL"]:
+        internal = app.config["INTERNAL"]
+        provided = request.headers.get("X-Internal-Key", "").encode()
+        if internal and secrets.compare_digest(provided, internal):
             probe = connect(path)
             try:
                 total = probe.execute("SELECT COUNT(*) AS n FROM issues").fetchone()["n"]
@@ -407,14 +414,22 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         return jsonify(
             user=dict(g.user),
             demo=demo,
-            projects=[dict(r) for r in g.db.execute("SELECT * FROM projects")],
+            projects=[dict(r) for r in g.db.execute("SELECT id,name FROM projects ORDER BY id")],
             users=users(),
+            cluster=cluster.enabled(),
             ai=assistant.available(),
             types=TYPES,
             modules=list(BOOK),
             states=STATES,
             priorities=PRIORITIES,
         )
+
+    @app.get("/api/cluster")
+    def monitor():
+        require_admin()
+        if not cluster.enabled():
+            abort(404)
+        return jsonify(cluster.status(g.db))
 
     @app.post("/api/login")
     def login():
@@ -443,9 +458,9 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         require_admin()
         try:
             with g.db:
-                i = g.db.execute(
+                i = insert_id(g.db,
                     "INSERT INTO projects(name) VALUES(?)", (string("name", 48),)
-                ).lastrowid
+                )
         except sqlite3.IntegrityError:
             abort(409, "项目名已存在")
         return jsonify(id=i), 201
@@ -459,6 +474,8 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
                 require_admin()
                 return jsonify(assistant.overview(history(p)))
             if op == "issues":
+                if cluster.enabled():
+                    return jsonify(cluster.summaries(g.db, p, g.user, lambda: history(p, summary=True)))
                 return jsonify(history(p, summary=True))
             if op == "events":
                 require_admin()
@@ -529,7 +546,10 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
             else:
                 rows = load_github(repo)
             with g.db:
-                g.db.execute("BEGIN IMMEDIATE")
+                if cluster.enabled():
+                    g.db.execute("SELECT id FROM projects WHERE id=? FOR UPDATE", (p,))
+                else:
+                    g.db.execute("BEGIN IMMEDIATE")
                 prior = history(p)
                 existing = {r["source"] for r in prior}
                 count = 0
@@ -564,13 +584,17 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
             )
         abort(404)
 
+    def write_scope():
+        # For a keyed write, idempotency.finish commits the response and changes together.
+        return nullcontext() if cluster.enabled() and g.get("idem") else g.db
+
     @idempotent
     def create_issue(p):
         """建单：同一个 Idempotency-Key 重试只会建出一张工单、一条消息。"""
         title = string("title", 160)
         body = string("body", 10000, False)
         prior = history(p)
-        with g.db:
+        with write_scope():
             i = insert(g.db, p, g.user["id"], title, body, prior)
         return jsonify(id=i), 201
 
@@ -581,7 +605,7 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         if request.method == "POST":
             if type(g.data.get("version")) != int:
                 abort(400, "缺少工单版本")
-            with g.db:
+            with write_scope():
                 transition(row)
             row = issue(i)
         prior = history(row["project"], i)

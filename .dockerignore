@@ -1,0 +1,11 @@
+*
+!backend/
+!backend/*.py
+!frontend/
+!frontend/*
+!run.py
+!install_ai.py
+!run_cluster.py
+!requirements*.txt
+**/__pycache__/
+**/*.pyc

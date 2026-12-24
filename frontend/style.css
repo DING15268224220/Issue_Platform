@@ -1213,3 +1213,36 @@ summary {
   width: max-content;
   white-space: normal;
 }
+.cluster-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.cluster-grid.pair {grid-template-columns: repeat(2, minmax(0, 1fr))}
+.cluster-grid .card {padding: 20px 23px}
+.cluster-grid h2 {font-size: 16px; margin-bottom: 10px}
+#cluster p, .cluster-time {color: var(--muted); font-size: 13px}
+#cluster article p {margin-top: 12px}
+.cluster-metric span {display:flex; align-items:center; gap:9px; color:#535976}
+.cluster-metric svg {color: var(--accent)}
+.cluster-metric strong {display:block; font-size:28px; margin-top:9px}
+.cluster-row {
+  display:flex; align-items:center; justify-content:space-between;
+  gap:12px; min-height:48px; border-top:1px solid var(--line);
+  color: #606b85; font-size:13px;
+}
+.cluster-row b {color:var(--ink); font-size:14px}
+.cluster-row b:first-child {margin-right:auto}
+.node-state {background:#def8ee; color:#087450; padding:2px 10px; border-radius:14px; white-space:nowrap}
+.node-state.down {background:#ffebee; color:#ae2648}
+@media(max-width:1050px) {
+  .cluster-grid {grid-template-columns: repeat(2,minmax(0,1fr))}
+  .cluster-grid.pair {grid-template-columns: minmax(0,1fr)}
+  .cluster-grid .card {padding:15px}
+}
+@media(max-width:520px) {
+  .cluster-grid {gap:10px}
+  .cluster-row {gap:6px}
+  .cluster-time {font-size:11px}
+}

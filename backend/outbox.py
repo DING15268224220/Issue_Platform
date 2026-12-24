@@ -31,8 +31,11 @@ def backoff(attempts):
 
 def record(db, aggregate, key, version, action, payload=None):
     """在业务事务内写入一条待投递消息；与业务变更同提交、同回滚。"""
-    cur = db.execute(
-        """INSERT OR IGNORE INTO outbox(
+    from .storage import insert_id
+    if getattr(db, "postgres", False):
+        db.execute("UPDATE projects SET revision=revision+1 WHERE id=?", (payload["project"],))
+    return insert_id(db,
+        """INSERT INTO outbox(
                aggregate,aggregate_id,version,action,payload,status,attempts,visible_at,created)
            VALUES(?,?,?,?,?,'pending',0,0,?)""",
         (
@@ -44,7 +47,6 @@ def record(db, aggregate, key, version, action, payload=None):
             int(time.time()),
         ),
     )
-    return cur.lastrowid
 
 
 def key_of(row):
@@ -94,8 +96,27 @@ def stats(db):
 
 
 def default_handler(row):
-    """演示用的默认消费者：只记录日志，真实部署可替换成索引刷新或通知投递。"""
+    """Docker 模式把工单事件写入对象存储，单机模式记录日志。"""
+    from . import cluster
+    if cluster.enabled():
+        cluster.archive(row)
     log.info("consume %s", key_of(row))
+
+
+def claim(db, limit, max_attempts, now):
+    if not getattr(db, "postgres", False):
+        yield from due(db, limit, max_attempts, now)
+        return
+    # Keep the row locked until dispatch commits the individual outcome.
+    for _ in range(limit):
+        row = db.execute(
+            "SELECT * FROM outbox WHERE status='pending' AND attempts<? AND visible_at<=? "
+            "ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED", (max_attempts, now)
+        ).fetchone()
+        if not row:
+            db.commit()
+            return
+        yield dict(row)
 
 
 def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
@@ -108,7 +129,7 @@ def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
     handler = handler or default_handler
     now = int(now if now is not None else time.time())
     sent = skipped = failed = dead_count = 0
-    for row in due(db, limit, max_attempts, now):
+    for row in claim(db, limit, max_attempts, now):
         key = key_of(row)
         try:
             if db.execute("SELECT 1 FROM consumed WHERE key=?", (key,)).fetchone():
@@ -116,7 +137,7 @@ def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
             else:
                 handler(row)
                 db.execute(
-                    "INSERT OR IGNORE INTO consumed(key,created) VALUES(?,?)",
+                    "INSERT INTO consumed(key,created) VALUES(?,?) ON CONFLICT DO NOTHING",
                     (key, now),
                 )
                 sent += 1
@@ -124,12 +145,19 @@ def dispatch(db, handler=None, limit=50, max_attempts=MAX_ATTEMPTS, now=None):
                 "UPDATE outbox SET status='sent',sent=?,error='',visible_at=0 WHERE id=?",
                 (now, row["id"]),
             )
+            if getattr(db, "postgres", False):
+                from . import cluster
+                cluster.heartbeat(db, 1)
             db.commit()
         except Exception as exc:  # 单条失败不阻塞整批，交给下一轮重试
-            try:
+            if getattr(db, "postgres", False):
+                # A storage failure must not release the claim before updating attempts.
+                # A DB error aborts the transaction and the worker restarts safely.
+                if db.transaction_failed():
+                    db.rollback()
+                    raise
+            else:
                 db.rollback()
-            except Exception:
-                pass
             tries = row["attempts"] + 1
             if tries >= max_attempts:
                 db.execute(

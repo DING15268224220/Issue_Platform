@@ -23,6 +23,7 @@ const pages = {
   stats: ["缺陷分析", "ChartNoAxesCombined"],
   cases: ["解决方案库", "BookMarked"],
   events: ["操作日志", "ScrollText"],
+  cluster: ["分布式监控", "Activity"],
 };
 const colors = [
   "#6858ed",
@@ -101,6 +102,7 @@ let info,
   project,
   rows = [],
   logs = [],
+  clusterData,
   page = "home",
   filter = {},
   index = 0,
@@ -190,6 +192,12 @@ async function boot(id) {
 }
 async function load() {
   let rev = ++revision;
+  if (page === "cluster") {
+    const state = await api("/api/cluster");
+    if (rev !== revision) return false;
+    clusterData = state;
+    return true;
+  }
   const data = await api(url("issues"));
   const events = page == "events" ? await api(url("events")) : [];
   const snapshot = page == "release" ? await api(url("release")) : null;
@@ -202,7 +210,7 @@ async function load() {
 async function go(k, params = {}) {
   modal.close();
   page =
-    !lead() && ["events", "release", "stats", "team"].includes(k) ? "home" : k;
+    !lead() && ["events", "release", "stats", "team", "cluster"].includes(k) ? "home" : k;
   filter = params;
   index = 0;
   if (await load()) render();
@@ -214,7 +222,7 @@ function render() {
   root.innerHTML = `<div id="mask" data-action="menu"></div><aside class="${lead() ? "adminSpace" : "memberSpace"}">${brand}
  <div class="project">${icon("Boxes", 20)}<select id="project" aria-label="切换项目">${opts(info.projects, project)}${lead() ? '<option value="new">＋ 新建项目</option>' : ""}</select>${icon("ChevronDown", 15)}</div>
  <small>${lead() ? "项目管理" : "个人空间"}</small>${nav("home")}${nav("mine")}${lead() ? "" : nav("submitted")}${nav("list")}${nav("ai")}
- <small>${lead() ? "分析与审计" : "经验积累"}</small>${lead() ? nav("team") + nav("stats") + nav("release") : ""}${nav("cases")}${lead() ? nav("events") : ""}
+ <small>${lead() ? "分析与审计" : "经验积累"}</small>${lead() ? nav("team") + nav("stats") + nav("release") : ""}${nav("cases")}${lead() ? nav("events") : ""}${lead() && info.cluster ? nav("cluster") : ""}
  <div class="spacer"></div>
  ${lead() ? `<button class="nav" data-action="import">${icon("Download")}导入 GitHub Issues</button>` : ""}
  <div class="account">${avatar(me.id)}<div>${esc(me.name)}<small>${me.role}${info.demo ? " · 演示" : ""}</small></div><button title="退出登录" data-action="logout">${icon("LogOut", 17)}</button></div>
@@ -227,11 +235,64 @@ function render() {
          [7, 14, 30].map((id) => ({ id, name: "近 " + id + " 天" })),
          period,
        )}</select></div>`
-     : studioAction()
+     : page === "cluster" ? '<span class="cluster-time">全部项目 · 每 5 秒更新</span>' : studioAction()
  }</div>
- ${page == "team" ? teamView() : page == "ai" ? chatPanel() : page == "release" ? releaseView() : page == "home" ? home() : page == "stats" ? stats() : page == "events" ? events() : listing()}</main></div>`;
+ ${page === "cluster" ? clusterView(clusterData) : page == "team" ? teamView() : page == "ai" ? chatPanel() : page == "release" ? releaseView() : page == "home" ? home() : page == "stats" ? stats() : page == "events" ? events() : listing()}</main></div>`;
   if (page == "ai") positionChat();
   if ($("#results")) results();
+}
+let checkingCluster = false;
+setInterval(async () => {
+  if (checkingCluster || page !== "cluster" || !lead() || document.hidden || !$("#cluster")) return;
+  checkingCluster = true;
+  const rev = revision;
+  try {
+    const state = await api("/api/cluster");
+    if (revision === rev && $("#cluster")) {
+      clusterData = state;
+      $("#cluster").outerHTML = clusterView(state);
+    }
+  } catch {
+    if ($("#cluster-time")) $("#cluster-time").textContent = "更新失败，当前显示上一次结果";
+  } finally {
+    checkingCluster = false;
+  }
+}, 5000);
+
+function clusterView(state) {
+  const {web, workers, queue, redis, storage, current, checked} = state;
+  const online = (list) => list.filter(n => n.online).length;
+  const badge = (ok) => `<span class="node-state ${ok ? "" : "down"}">${ok ? "在线" : "离线"}</span>`;
+  const metric = (label, value, ic) => `<div class="card cluster-metric">
+    <span>${icon(ic, 19)}${label}</span><strong>${value}</strong></div>`;
+  const node = (name, ok, detail) => `<div class="cluster-row">
+    <b>${esc(name)}</b><span>${esc(detail)}</span>${badge(ok)}</div>`;
+  const reads = redis.hits + redis.misses;
+  const ratio = reads ? Math.round(redis.hits * 100 / reads) + "%" : "—";
+  return `<div id="cluster">
+    <section class="cluster-grid">
+      ${metric("Web 在线", online(web) + " / " + web.length, "Laptop")}
+      ${metric("Worker 在线", online(workers) + " / " + workers.length, "Layers3")}
+      ${metric("缓存命中率", ratio, "Gauge")}
+      ${metric("已归档事件", queue.sent, "CheckCheck")}
+    </section>
+    <section class="cluster-grid pair">
+      <article class="card"><h2>Web 节点</h2>
+      ${web.map(n => node(n.name, n.online, n.name === current ? "本次请求" : "健康检查")).join("")}
+      <p>Nginx 轮询分发，两个节点共享登录状态。</p></article>
+      <article class="card"><h2>后台任务</h2>
+      ${workers.map(n => node(n.name, n.online, "已归档 " + n.delivered + " 条")).join("")}
+      <p>Worker 超过 10 秒未上报心跳时显示离线。</p></article>
+      <article class="card"><h2>数据服务</h2>
+      ${node("PostgreSQL", true, "工单与操作日志")}
+      ${node("Redis", redis.online, redis.online ? redis.hits + " 次命中 / " + reads + " 次读取" : "直接查库")}
+      ${node("RustFS", storage, "事件归档")}</article>
+      <article class="card"><h2>事件投递</h2>
+      ${[["等待投递",queue.pending],["投递成功",queue.sent],["死信",queue.dead]].map(([label,v]) =>
+        `<div class="cluster-row"><span>${label}</span><b>${v}</b></div>`).join("")}</article>
+    </section>
+    <p id="cluster-time">上次更新　${new Date(checked * 1000).toLocaleTimeString("zh-CN")}</p>
+  </div>`;
 }
 const empty = (msg) => `<div class="empty">${icon("Inbox", 30)}${msg}</div>`;
 function dates(n) {

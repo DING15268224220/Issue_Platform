@@ -56,6 +56,9 @@ def connect(path):
     WAL 是持久设置，第一次打开即写进数据库；busy_timeout 让并发写在锁等待上重试而不是
     立刻抛「database is locked」，这正是单 SQLite 文件支撑多进程的关键前提。
     """
+    if path == "postgresql":
+        from .postgres import Database
+        return Database()
     db = sqlite3.connect(path, timeout=5)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
@@ -68,6 +71,13 @@ def connect(path):
     return db
 
 
+def insert_id(db, sql, args):
+    if getattr(db, "postgres", False):
+        row = db.execute(sql + " RETURNING id", args).fetchone()
+        return row["id"] if row else None
+    return db.execute(sql, args).lastrowid
+
+
 def now():
     return int(time.time())
 
@@ -75,7 +85,7 @@ def now():
 def event(db, i, actor, action, note="", stamp=None, version=0):
     """写一条活动记录。幂等键为 (工单, 版本, 动作)：同一次推进重试不会重复留痕。"""
     cur = db.execute(
-        "INSERT OR IGNORE INTO events(issue,actor,action,note,created,version) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO events(issue,actor,action,note,created,version) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         (i, actor, action, note, stamp or now(), version),
     )
     return cur.rowcount == 1
@@ -85,7 +95,7 @@ def insert(db, p, author, title, body, history=(), source=None, stamp=None, emit
     rec = analyse(title, body, history)
     rec.pop("related")
     t = stamp or now()
-    i = db.execute(
+    i = insert_id(db,
         """INSERT INTO issues(project,author,title,body,kind,module,priority,state,prediction,source,created,updated)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
@@ -102,7 +112,7 @@ def insert(db, p, author, title, body, history=(), source=None, stamp=None, emit
             t,
             t,
         ),
-    ).lastrowid
+    )
     event(db, i, author, "导入 Issue" if source else "创建 Issue", source or "", t, 1)
     # 与工单写入同一事务投递一条 outbox 消息；seed 造历史数据时不发消息。
     if emit:
@@ -279,12 +289,16 @@ def migrate(db):
 
 def initialize(path, demo):
     db = connect(path)
-    db.executescript(SCHEMA)
-    with db:
-        migrate(db)
+    if getattr(db, "postgres", False):
+        from .postgres import schema
+        schema(db, SCHEMA)
+    else:
+        db.executescript(SCHEMA)
+        with db:
+            migrate(db)
     # Migrate installed team databases without touching accounts or issue ownership.
     if (
-        not demo
+        path != "postgresql" and not demo
         and db.execute(
             "SELECT 1 FROM users WHERE role IN ('负责人','报告人','测试','开发')"
         ).fetchone()

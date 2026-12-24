@@ -1,5 +1,11 @@
 # TraceKit · Issue 自动分类、缺陷分析与开发辅助系统
 
+## 本机 Docker 分布式版
+
+双击 **启动分布式.bat** 后访问 [http://127.0.0.1:18090](http://127.0.0.1:18090)。以平台管理者 `admin` / `trace123` 登录，在「分布式监控」查看两台 Web、两台 Worker、PostgreSQL、Redis、RustFS 与事件投递情况。双击 **停止分布式.bat** 保留数据并关闭此项目。
+
+详见 [分布式部署与验收](分布式部署与验收.md)。下方单机版和 Python 多进程版保留独立的 SQLite 数据。
+
 **V3 · 两种登录身份**　普通用户提交、跟踪和处理与自己相关的 Issue，平台管理者统一分派并验收。内置 AI、相似案例和导出遵循当前账号的工单可见范围。
 
 [登录页](docs/login.png) · [余容的个人工作台](docs/member.png) · [丁沈昊的成员负载页](docs/team.png)
@@ -111,7 +117,7 @@ python run.py --dispatch --max-attempts 8
 
 投递失败按 2/4/8/16/32/60 秒指数退避，不再下一轮立刻重打下游；累计到上限转入死信（dead）并保留错误信息。管理端 `GET /api/projects/<id>/outbox` 查看待投递、死信与统计，`POST /api/projects/<id>/dispatch` 立即投递一批，`POST /api/projects/<id>/requeue` 把死信重置为待投递。写请求仍需 `X-TraceKit: 1` 请求头与 JSON 请求体。
 
-## 分布式部署（网关 + 多实例 + Worker）
+## 原有 Python 多进程演示（SQLite）
 
 同一份代码有两种跑法：上面的单进程模式保持不变，也可以拆成三个角色，共用同一个 SQLite 文件（WAL 模式）。
 
@@ -135,29 +141,6 @@ python run_cluster.py --issues 3  # 再扩一个实例
 - **可观测与降级**　网关生成 `X-Request-Id` 贯穿日志与错误响应，`X-Served-By` 标出实际处理请求的实例，`/healthz` 汇总各实例状态。某个实例不可用时网关自动换下一个；全部不可用才返回 502，健康检查返回 503。
 
 密钥首次运行生成在 `data/session.key` 与 `data/service.key`，可用 `TRACEKIT_SECRET`、`TRACEKIT_SERVICE_SECRET` 覆盖；`TRACEKIT_ISSUES` 可直接给出实例列表，省掉 `--upstream`。数据库路径可用 `TRACEKIT_DATABASE` 覆盖，默认仍为 `data/demo-v3.db`（演示）或 `data/team.db`（团队）。
-
-### 容器化一键启动（可选）
-
-仓库根目录提供 `Dockerfile` 与 `docker-compose.yml`，对应上面的网关、两个 Issue 实例和一个 outbox worker。装好 Docker Desktop 后在项目根目录执行：
-
-```powershell
-docker compose up --build
-```
-
-浏览器访问 `http://127.0.0.1:5090`；停止并清理容器：
-
-```powershell
-docker compose down
-```
-
-查看各服务实时日志、或在不重建镜像的情况下重启全部服务：
-
-```powershell
-docker compose logs -f
-docker compose restart
-```
-
-数据库与密钥落在挂载的 `./data` 目录，容器重建后不丢失。未安装 Docker 时仍可使用前面的 `python run_cluster.py` 本地分布式启动方式。
 
 ## 验证与目录
 

@@ -12,6 +12,7 @@
 
 import json
 import re
+import sqlite3
 import time
 
 MAX_LENGTH = 90
@@ -45,8 +46,10 @@ def begin(db, key, actor, path):
             "INSERT INTO idempotency(key,actor,path,status,body,created) VALUES(?,?,?,0,'',?)",
             (key, actor, path, int(time.time())),
         )
-        db.commit()
-    except Exception:  # 并发抢占同一个键，交给对方处理
+        # PostgreSQL keeps the reservation, business write and replay in one transaction.
+        if not getattr(db, "postgres", False):
+            db.commit()
+    except sqlite3.IntegrityError:  # 并发抢占同一个键，交给对方处理
         db.rollback()
         raise InFlight(key)
     return None
@@ -63,6 +66,9 @@ def finish(db, key, status, body):
 
 def drop(db, key):
     """撤销占位（业务失败或异常），允许客户端用同一个键重试。"""
+    if getattr(db, "postgres", False):
+        db.rollback()
+        return
     db.execute("DELETE FROM idempotency WHERE key=? AND status=0", (key,))
     db.commit()
 
