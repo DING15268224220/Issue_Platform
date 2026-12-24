@@ -304,6 +304,7 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
             ok=True,
             service="issue",
             name=app.config["NAME"],
+            mode=("cluster" if app.config["SERVICE"] else "standalone"),
             issues=total,
             outbox=box,
             database=str(path),
