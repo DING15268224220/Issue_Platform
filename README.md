@@ -150,6 +150,13 @@ docker compose up --build
 docker compose down
 ```
 
+查看各服务实时日志、或在不重建镜像的情况下重启全部服务：
+
+```powershell
+docker compose logs -f
+docker compose restart
+```
+
 数据库与密钥落在挂载的 `./data` 目录，容器重建后不丢失。未安装 Docker 时仍可使用前面的 `python run_cluster.py` 本地分布式启动方式。
 
 ## 验证与目录
