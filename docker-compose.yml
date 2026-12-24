@@ -1,5 +1,6 @@
 # 本地最小分布式形态：1 个网关 + 2 个 Issue 实例 + 1 个 outbox worker，共用挂载的 SQLite 文件。
 # 与 run_cluster.py 对应的进程角色一致，方便课程演示“网关拆分、实例无状态、消息独立投递”。
+# 会话密钥与内部签名密钥默认落在 data/ 目录，首次运行自动生成；也可用下面两个环境变量覆盖。
 services:
   gateway:
     build: .
@@ -11,6 +12,9 @@ services:
     environment:
       TRACEKIT_DATABASE: /app/data/demo-v3.db
       TRACEKIT_ISSUES: http://issue-1:5081,http://issue-2:5082
+      # 如需固定密钥，取消下两行注释并填入同一串值，网关与实例必须一致：
+      # TRACEKIT_SECRET: ${TRACEKIT_SECRET}
+      # TRACEKIT_SERVICE_SECRET: ${TRACEKIT_SERVICE_SECRET}
     depends_on:
       - issue-1
       - issue-2
