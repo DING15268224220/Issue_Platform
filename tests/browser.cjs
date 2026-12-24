@@ -98,7 +98,7 @@ with TemporaryDirectory() as d:
     assert.equal(text.split("\r\n").length, total + 1);
     await click("[data-action=import]");
     await p.fill("[name=repo]", "demo/sample");
-    await p.setInputFiles("[name=file]", "docs/example.json");
+    await p.setInputFiles("[name=file]", "docs/examples/github-issues.json");
     await click("#import button");
     await p.waitForSelector("#results");
     await p
@@ -106,7 +106,7 @@ with TemporaryDirectory() as d:
       .waitFor();
     await click("[data-action=import]");
     await p.fill("[name=repo]", "demo/sample");
-    await p.setInputFiles("[name=file]", "docs/example.json");
+    await p.setInputFiles("[name=file]", "docs/examples/github-issues.json");
     await click("#import button");
     await p
       .getByText("新增 0 条，跳过 3 条重复记录", { exact: true })
@@ -130,13 +130,13 @@ with TemporaryDirectory() as d:
       await p.waitForSelector(".tasks input:not(:disabled)");
     }
     assert.equal(await p.inputValue("#progress textarea"), "修复并验证");
-    await click("#progress button");
+    await p.getByRole("button", { name: "提交验证", exact: true }).click();
     await p.waitForSelector(".modalbar .s3");
     await p.keyboard.press("Escape");
     await role("admin");
     await seek();
     await p.fill("#progress textarea", "回归通过");
-    await click("#progress button");
+    await p.getByRole("button", { name: "验证通过", exact: true }).click();
     await p.waitForSelector(".modalbar .s4");
     const [file] = await Promise.all([
       p.waitForEvent("download"),
