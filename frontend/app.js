@@ -24,6 +24,7 @@ const pages = {
   cases: ["解决方案库", "BookMarked"],
   events: ["操作日志", "ScrollText"],
   cluster: ["分布式监控", "Activity"],
+  versions: ["项目版本", "GitBranch"],
 };
 const colors = [
   "#6858ed",
@@ -121,13 +122,14 @@ function toast(s) {
 }
 let booting = null;
 async function api(path, data) {
+  const multipart = data instanceof FormData;
   const res = await fetch(
     path,
     data
       ? {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-TraceKit": "1" },
-          body: JSON.stringify(data),
+          headers: multipart ? { "X-TraceKit": "1" } : { "Content-Type": "application/json", "X-TraceKit": "1" },
+          body: multipart ? data : JSON.stringify(data),
         }
       : {},
   );
@@ -199,9 +201,11 @@ async function load() {
     return true;
   }
   const data = await api(url("issues"));
+  const sources = page === "versions" ? await api(url("versions")) : null;
   const events = page == "events" ? await api(url("events")) : [];
   const snapshot = page == "release" ? await api(url("release")) : null;
   if (rev != revision) return false;
+  if (sources) versionState = sources;
   release = snapshot;
   rows = data;
   logs = events;
@@ -221,7 +225,7 @@ function render() {
   const title = pageTitle(page);
   root.innerHTML = `<div id="mask" data-action="menu"></div><aside class="${lead() ? "adminSpace" : "memberSpace"}">${brand}
  <div class="project">${icon("Boxes", 20)}<select id="project" aria-label="切换项目">${opts(info.projects, project)}${lead() ? '<option value="new">＋ 新建项目</option>' : ""}</select>${icon("ChevronDown", 15)}</div>
- <small>${lead() ? "项目管理" : "个人空间"}</small>${nav("home")}${nav("mine")}${lead() ? "" : nav("submitted")}${nav("list")}${nav("ai")}
+ <small>${lead() ? "项目管理" : "个人空间"}</small>${nav("home")}${nav("mine")}${lead() ? "" : nav("submitted")}${nav("list")}${nav("versions")}${nav("ai")}
  <small>${lead() ? "分析与审计" : "经验积累"}</small>${lead() ? nav("team") + nav("stats") + nav("release") : ""}${nav("cases")}${lead() ? nav("events") : ""}${lead() && info.cluster ? nav("cluster") : ""}
  <div class="spacer"></div>
  ${lead() ? `<button class="nav" data-action="import">${icon("Download")}导入 GitHub Issues</button>` : ""}
@@ -235,9 +239,9 @@ function render() {
          [7, 14, 30].map((id) => ({ id, name: "近 " + id + " 天" })),
          period,
        )}</select></div>`
-     : page === "cluster" ? '<span class="cluster-time">全部项目 · 每 5 秒更新</span>' : studioAction()
+     : page === "versions" ? versionActions() : page === "cluster" ? '<span class="cluster-time">全部项目 · 每 5 秒更新</span>' : studioAction()
  }</div>
- ${page === "cluster" ? clusterView(clusterData) : page == "team" ? teamView() : page == "ai" ? chatPanel() : page == "release" ? releaseView() : page == "home" ? home() : page == "stats" ? stats() : page == "events" ? events() : listing()}</main></div>`;
+ ${page === "versions" ? versionsView() : page === "cluster" ? clusterView(clusterData) : page == "team" ? teamView() : page == "ai" ? chatPanel() : page == "release" ? releaseView() : page == "home" ? home() : page == "stats" ? stats() : page == "events" ? events() : listing()}</main></div>`;
   if (page == "ai") positionChat();
   if ($("#results")) results();
 }
@@ -572,11 +576,12 @@ function controls(r) {
   if (r.state == "待验证" && qa) actions = ["验证通过", "退回"];
   if (r.state == "已关闭" && qa) actions = ["重新打开"];
   return actions.length
-    ? `<form id="progress"><textarea rows="3" name="note" required maxlength="2000" placeholder="${canDev ? "填写解决方案及测试结果" : "填写验证结论或原因"}"></textarea><div class="flex">${actions.map((a, i) => `<button class="${i ? "outline" : "primary"}" value="${a}">${a}</button>`).join("")}</div></form>`
+    ? `<form id="progress">${canDev ? candidateInput(r) : ""}<textarea rows="3" name="note" required maxlength="2000" placeholder="${canDev ? "填写解决方案及测试结果" : "填写验证结论或原因"}"></textarea><div class="flex">${actions.map((a, i) => `<button class="${i ? "outline" : "primary"}" value="${a}">${a}</button>`).join("")}</div></form>`
     : "";
 }
 function detail(r, keep = false) {
   const y = keep ? modal.scrollTop : 0;
+  const selectedVersion = keep ? $("#progress select")?.value : "";
   const draft = keep ? $("#progress textarea")?.value : "";
   const comment = keep ? $("#comment input")?.value : "";
   current = r;
@@ -591,12 +596,14 @@ function detail(r, keep = false) {
  ${lead() && info.states.indexOf(r.state) < 2 ? triage(r) : ""}
  <h3>开发与回归清单　<small>${r.checked.length}/${r.tasks.length}</small></h3>
  <div class="tasks">${r.tasks.map((t, i) => `<label><input type="checkbox" value="${i}" ${r.checked.includes(i) ? "checked" : ""} ${r.owner == me.id && r.state == "处理中" ? "" : "disabled"}>${t}</label>`).join("")}</div>
+ ${snapshotLinks(r)}
  ${controls(r)}
  ${related(r, true)}
  <h3>活动记录</h3><form id="comment" class="flex"><input name="note" placeholder="补充信息或发表评论…" required maxlength="2000"><button class="primary">发送</button></form>
  ${feed(r.events)}`,
     true,
   );
+  if (selectedVersion && $("#progress select")) $("#progress select").value = selectedVersion;
   if (draft && $("#progress textarea")) $("#progress textarea").value = draft;
   if (comment) $("#comment input").value = comment;
   modal.scrollTop = y;
@@ -833,6 +840,7 @@ document.addEventListener("submit", async (e) => {
       case "triage":
         return await update("分诊", { ...d, owner: +d.owner });
       case "progress":
+        if (d.snapshot) d.snapshot = Number(d.snapshot);
         return await update(btn.value, d);
       case "comment":
         return await update("评论", d);

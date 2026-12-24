@@ -1,0 +1,109 @@
+import io
+import zipfile
+
+import pytest
+
+from backend.app import create_app
+from backend.source_archive import read_zip
+
+ROOT = "/api/projects/1/versions"
+HEAD = {"X-TraceKit": "1"}
+
+
+def archive(name="app.py", data=b"print(1)\n"):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as z:
+        z.writestr(name, data)
+    output.seek(0)
+    return output
+
+
+def upload(client, name="app.py", data=b"print(1)\n", **fields):
+    return client.post(ROOT, data=dict(archive=(archive(name, data), "code.zip", "application/zip"), **fields), headers=HEAD)
+
+
+def post(c, path, **args):
+    return c.post(path, json=args, headers=HEAD)
+
+
+@pytest.fixture(scope="module")
+def actors(tmp_path_factory):
+    app = create_app(tmp_path_factory.mktemp("sources") / "snapshots.db")
+    def sign(name):
+        c = app.test_client()
+        assert post(c, "/api/login", login=name, password="trace123").status_code == 200
+        return c
+    return sign("admin"), sign("yurong"), sign("ligen")
+
+
+def test_archive_lifecycle(actors):
+    admin, member, other = actors
+    first = upload(admin)
+    assert first.status_code == 201, first.json
+    assert upload(admin).json["unchanged"]
+    base = first.json["id"]
+    assert upload(member).status_code == 403
+    assert upload(other, issue="80").status_code == 403
+    candidate = upload(member, data=b"print(2)\n", issue="80")
+    assert candidate.status_code == 201, candidate.json
+    version = candidate.json["id"]
+    path = ROOT + "/" + str(version)
+    assert other.get(path+"/download").status_code == 404
+    assert admin.get(path.replace("/1/", "/2/")+"/download").status_code == 404
+    assert other.get(ROOT+f"/{base}/compare?base={version}").status_code == 404
+    assert admin.get(path+"/compare").json["files"][0]["change"] == "changed"
+    assert "+print(2)" in member.get(path+"/compare?file=app.py").json["diff"]
+    assert post(admin, path+"/publish", latest=base).status_code == 409
+    issue = "/api/issues/80"
+    def act(c, action, expected=200, **fields):
+        r = post(c, issue, version=c.get(issue).json["version"], action=action, **fields)
+        assert r.status_code == expected, r.json
+        return r.json
+    act(member, "更新清单", checked=[0,1,2])
+    act(member, "提交验证", 409, note="错误版本", snapshot=base)
+    assert member.get(issue).json["state"] == "处理中"
+    assert act(member, "提交验证", note="已测", snapshot=version)["snapshots"][0]["state"] == "review"
+    assert act(admin,"退回",note="补用例")["snapshots"][0]["state"] == "returned"
+    new = upload(member, data=b"print(3)\n", issue="80").json["id"]
+    act(member, "更新清单", checked=[0,1,2])
+    act(member, "提交验证", note="已复测", snapshot=new)
+    assert act(admin, "验证通过", note="OK")["snapshots"][0]["state"] == "passed"
+    assert post(admin, ROOT+f"/{new}/publish", latest=base).status_code == 200
+    assert other.get(ROOT).json["latest"] == new
+    for key, content in [(base,b"print(1)\n"),(new,b"print(3)\n")]:
+        r = other.get(ROOT+f"/{key}/download")
+        assert zipfile.ZipFile(io.BytesIO(r.data)).read("app.py") == content
+
+
+@pytest.mark.parametrize("path", ["../evil", "a/../b", "/abs", "C:/dir", ".env", "a/id_rsa", "a/CON.txt"])
+def test_unsafe_archives(actors,path):
+    assert upload(actors[0],path).status_code == 400
+
+
+def test_folder(actors):
+    r=actors[0].post(ROOT,headers=HEAD,data={"paths":["src/main.py","README.md"],
+        "files":[(io.BytesIO(b"x"),"main.py","text/plain"),(io.BytesIO(b"hello"),"README.md","text/plain")]})
+    assert r.status_code == 201,r.json
+    assert actors[0].get(ROOT).json["versions"][0]["file_count"]==2
+
+
+@pytest.mark.parametrize("url",["http://github.com/u/repo","https://github.com.evil.test/a/b",
+    "https://gitee.com/user/project?token=x","https://127.0.0.1/local/demo",
+    "https://token@github.com/u/r","https://github.com/u/../r"])
+def test_no_arbitrary_hosts(actors,url):
+    assert post(actors[0],ROOT,action="link",url=url).status_code == 400
+
+
+def test_link_and_sync_without_network(actors, monkeypatch):
+    admin, member, _ = actors
+    url = "https://gitee.com/demo/code"
+    def fetch(address, ref):
+        assert (address,ref) == (url,"main")
+        return "a"*40, read_zip(archive("demo.txt"))
+    monkeypatch.setattr("backend.versions.fetch_remote",fetch)
+    assert post(admin,ROOT,action="link",url=url+".git",ref="main").status_code == 201
+    assert post(admin,ROOT,action="sync").json["unchanged"]
+    assert member.get(ROOT).json["remote"] is None
+    assert post(member,ROOT+"/unlink").status_code == 403
+    assert post(admin,ROOT+"/unlink").status_code == 200
+    assert admin.get(ROOT).json["remote"] is None

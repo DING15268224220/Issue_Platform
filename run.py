@@ -120,4 +120,4 @@ if __name__ == "__main__":
         if args.open or args.desktop:
             threading.Timer(1, launch, args=(url, args.desktop)).start()
         print(url, flush=True)
-        serve(app, host="0.0.0.0" if cluster.enabled() else "127.0.0.1", port=args.port, threads=6)
+        serve(app, host="0.0.0.0" if cluster.enabled() else os.environ.get("TRACEKIT_HOST", "127.0.0.1"), port=args.port, threads=6)

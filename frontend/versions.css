@@ -1,0 +1,31 @@
+.v-buttons,.v-title,.v-linked,.v-banner,.v-remote,.v-row,.v-attach,.v-download{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.v-banner,.v-remote,.v-list{padding:22px 24px;margin-bottom:18px}
+.v-banner,.v-remote,.v-row,.v-attach{justify-content:space-between}
+.v-banner{background:linear-gradient(106deg,#22285a,#3c3c96 64%,#315ca3);color:white}
+.v-banner h2{font-size:24px;color:white;margin:5px 0;overflow-wrap:anywhere}
+.v-banner small,.v-banner p{color:#e3e7ff}
+.v-download{color:var(--accent);font-weight:600;text-decoration:none;padding:8px;gap:6px}
+.v-banner .v-download{padding:10px 16px;border-radius:9px;background:white}
+.v-remote>div:first-of-type,.v-info,.v-attach label{flex:1;min-width:190px;overflow-wrap:anywhere}
+.v-remote>svg{color:var(--accent);margin-right:6px}
+.v-row{position:relative;border-top:1px solid var(--line);padding:19px 0 19px 22px}
+.v-marker{position:absolute;left:1px;top:27px;width:10px;height:10px;border-radius:50%;border:2px solid var(--accent);background:#fff}
+.v-info p,.v-remote p,.v-form p,.v-diff p{margin:5px 0;color:#4f5e79;white-space:pre-wrap}
+.v-info small,.v-info details,.v-form small{font-size:12px;color:#606d87}
+.v-title b,.v-linked b{overflow-wrap:anywhere;font-size:16px}
+.v-tag{border-radius:6px;font-size:12px;font-weight:600;background:#eaeaff;color:#5648c8;padding:3px 8px}
+.v-tag.released,.v-tag.passed{color:#007359;background:#dff7ee}
+.v-tag.returned{background:#fff0e9;color:#aa4627}
+.v-list>h2{margin-bottom:15px}
+.v-row:last-child{padding-bottom:0}
+.v-files,.v-attach,.v-linked{border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:13px;margin-bottom:9px}
+.v-files label+label{margin-top:10px}
+.v-browser{max-height:290px;overflow:auto;margin:12px 0;border:1px solid var(--line);border-radius:10px}
+.vf{width:100%;border-radius:0;text-align:left;border-bottom:1px solid var(--line);font-size:13px;padding:10px}
+.vf.selected{background:var(--wash)}
+.vf b{flex:1;font-weight:500;overflow-wrap:anywhere}
+.vf span{font-size:12px;color:var(--muted)}
+.vf.added span{color:#007359}.vf.changed span{color:#5344dc}.vf.removed span{color:#b53c39}
+.v-diff pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#192440;color:#eef4ff;padding:16px;border-radius:9px;max-height:52vh;overflow:auto;user-select:text;font:13px/1.7 Consolas,monospace}
+.v-diff .v-buttons{justify-content:space-between;margin-bottom:12px}
+@media(max-width:850px){.view-versions .heading{flex-wrap:wrap}.v-banner,.v-remote,.v-list{padding:16px}.v-buttons{gap:6px}.v-row{padding-left:16px}.v-attach{align-items:stretch}.v-buttons button,.v-download{font-size:13px}.v-attach select{width:100%;max-width:100%}}

@@ -41,6 +41,20 @@ CREATE TABLE IF NOT EXISTS idempotency(
  status INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL DEFAULT '',
  created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idem_age ON idempotency(created);
+CREATE TABLE IF NOT EXISTS project_sources(
+ project INTEGER PRIMARY KEY REFERENCES projects(id), url TEXT NOT NULL, ref TEXT NOT NULL,
+ commit_id TEXT NOT NULL, pulled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS snapshots(
+ id INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(id),
+ number INTEGER NOT NULL, author INTEGER NOT NULL REFERENCES users(id),
+ issue INTEGER REFERENCES issues(id), parent INTEGER REFERENCES snapshots(id),
+ note TEXT NOT NULL, label TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL,
+ released INTEGER, publisher INTEGER REFERENCES users(id),
+ source TEXT NOT NULL, ref TEXT NOT NULL, commit_id TEXT NOT NULL,
+ digest TEXT NOT NULL, bytes_count INTEGER NOT NULL, file_count INTEGER NOT NULL,
+ manifest TEXT NOT NULL, UNIQUE(project,number), UNIQUE(project,released));
+CREATE INDEX IF NOT EXISTS issue_snapshots ON snapshots(issue,id);
+CREATE TABLE IF NOT EXISTS source_blobs(digest TEXT PRIMARY KEY, content BYTEA NOT NULL);
 """
 DEMO = [
     ("admin", "丁沈昊", ADMIN),

@@ -10,9 +10,8 @@ case "${1:-start}" in
 esac
 if ! docker info >/dev/null 2>&1; then systemctl start docker; fi
 python3 tools/cluster_env.py
-if [ "${1:-start}" = build ] || ! docker image inspect tracekit-app:local >/dev/null 2>&1; then
-  docker compose build init
-fi
+# Use the local build cache for unchanged files and rebuild when the code changes.
+docker compose build init
 docker compose up -d --no-build
 port=$(sed -n 's/^ISSUE_PORT=//p' .env | tr -d '\r')
 for i in {1..45}; do

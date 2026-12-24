@@ -7,7 +7,7 @@ x-env: &env
   PGPASSWORD: ${DB_PASSWORD:?Run python tools/cluster_env.py}
   S3_SECRET: ${S3_SECRET:?Missing S3_SECRET}
 x-web: &web
-  image: tracekit-app:local
+  image: ${TRACEKIT_IMAGE:-tracekit-app:local}
   pull_policy: never
   restart: unless-stopped
   depends_on:
@@ -18,7 +18,7 @@ x-web: &web
     timeout: 4s
     retries: 4
 x-worker: &worker
-  image: tracekit-app:local
+  image: ${TRACEKIT_IMAGE:-tracekit-app:local}
   pull_policy: never
   restart: unless-stopped
   command: ["python", "run.py", "--dispatch"]
@@ -55,8 +55,11 @@ services:
       RUSTFS_CONSOLE_ENABLE: "false"
     volumes: [objects:/data]
   init:
-    image: tracekit-app:local
-    build: .
+    image: ${TRACEKIT_IMAGE:-tracekit-app:local}
+    build:
+      context: .
+      args:
+        PIP_INDEX_URL: ${TRACEKIT_PIP_INDEX:-https://pypi.org/simple}
     environment: *env
     command: ["python", "-c", "from backend.cluster import initialize; initialize()"]
     depends_on:

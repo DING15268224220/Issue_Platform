@@ -33,7 +33,7 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
         SECRET_KEY=secret or config.session_key(path),
         SESSION_COOKIE_SAMESITE="Strict",
         SESSION_COOKIE_HTTPONLY=True,
-        MAX_CONTENT_LENGTH=150000,
+        MAX_CONTENT_LENGTH=34 * 1024 * 1024,
         DATABASE=str(path),
         ISSUES=[x.rstrip("/") for x in issues],
         INTERNAL=config.internal_key(path),
@@ -56,7 +56,9 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
             time.time_ns() & 0xFFFFFFFFFFFF
         )
         if request.method == "POST":
-            if request.headers.get("X-TraceKit") != "1" or not request.is_json:
+            if request.headers.get("X-TraceKit") != "1" or not (
+                request.is_json or (request.path.endswith("/versions") and request.mimetype == "multipart/form-data")
+            ):
                 abort(400, "请求格式有误")
 
     @app.after_request
@@ -131,10 +133,12 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
                     base + target,
                     data=payload,
                     headers=headers,
-                    timeout=TIMEOUT,
+                    timeout=115 if "/versions" in request.path else TIMEOUT,
                     allow_redirects=False,
                 )
             except requests.RequestException as exc:
+                if request.method == "POST" and "/versions" in request.path:
+                    return jsonify(error="连接中断，请刷新版本列表确认结果"), 502
                 failed.append("%s(%s)" % (base, exc.__class__.__name__))
                 continue
             out = app.response_class(
@@ -144,7 +148,7 @@ def create_gateway(path, issues, *, secret=None, demo=True, name="gateway"):
             )
             out.headers["X-Served-By"] = base
             out.headers["X-Request-Id"] = g.trace
-            for extra in ("Idempotent-Replay", "Idempotent-Key"):
+            for extra in ("Idempotent-Replay", "Idempotent-Key", "Content-Disposition"):
                 if res.headers.get(extra):
                     out.headers[extra] = res.headers[extra]
             return out

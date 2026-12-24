@@ -13,7 +13,7 @@ from werkzeug.security import check_password_hash
 from werkzeug.exceptions import HTTPException
 
 from . import assistant
-from . import config, cluster
+from . import config, cluster, versions
 from . import handoff
 from . import idempotency
 from . import outbox
@@ -185,6 +185,7 @@ def transition(row):
     )
     if cur.rowcount != 1:
         abort(409, "已有新的操作，请刷新工单后重试")
+    note += versions.transition(row, act)
     event(g.db, row["id"], uid, act, note, version=new_version)
     # 活动记录与待投递消息都和上面的更新处在同一事务：要么全成功，要么全回滚。
     outbox.record(
@@ -227,12 +228,15 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         SECRET_KEY=secret_key,
         SESSION_COOKIE_NAME="tracekit_cluster" if cluster.enabled() else "session",
         SESSION_COOKIE_SAMESITE="Strict",
-        MAX_CONTENT_LENGTH=150000,
+        MAX_CONTENT_LENGTH=34 * 1024 * 1024,
+        MAX_FORM_PARTS=6100,
         DATABASE=path,
         SERVICE=service,
         NAME=name,
         INTERNAL=None if cluster.enabled() else config.internal_key(path),
     )
+
+    app.register_blueprint(versions.bp)
 
     @app.errorhandler(HTTPException)
     def error(e):
@@ -269,9 +273,16 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
         g.db = connect(path)
         g.trace = request.headers.get("X-Request-Id", "")
         if request.method == "POST":
-            if request.headers.get("X-TraceKit") != "1" or not request.is_json:
+            if request.headers.get("X-TraceKit") != "1":
                 abort(400, "请求格式有误")
-            g.data = request.get_json()
+            if request.endpoint == "versions.create" and request.mimetype == "multipart/form-data":
+                g.data = request.form
+            elif request.is_json and (request.content_length or 0) <= 150000:
+                g.data = request.get_json()
+            elif request.is_json:
+                abort(413, "请求过大")
+            else:
+                abort(400, "请求格式有误")
             if not isinstance(g.data, dict):
                 abort(400, "需要 JSON 对象")
         if service:
@@ -626,6 +637,10 @@ def create_app(path=None, demo=True, *, secret=None, service=False, name="issue"
                 )
             ],
         )
+        row["snapshots"] = [dict(r) for r in g.db.execute(
+            "SELECT id,number,label,state,bytes_count FROM snapshots WHERE issue=? "
+            "AND (author=? OR ?=1 OR state='released') ORDER BY number DESC",
+            (i, g.user["id"], int(g.user["role"] == ADMIN)))]
         # Historic decisions may cite an issue to which the assignee has no access.
         if g.user["role"] != ADMIN:
             pred = row["prediction"]
